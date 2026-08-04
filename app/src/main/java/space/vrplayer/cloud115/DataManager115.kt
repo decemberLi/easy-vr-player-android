@@ -28,6 +28,29 @@ object DataManager115 {
     private const val VIDEO_URL = "$WEB_BASE/files/video"
     private const val DOWNLOAD_URL = "$WEB_BASE/files/download"
 
+    /**
+     * Verifies a candidate WebView cookie header without persisting it first.
+     * This prevents the login screen from treating stale cookie names as a
+     * successful login.
+     */
+    suspend fun validateWebSession(cookieHeader: String, userAgent: String?) =
+        withContext(Dispatchers.IO) {
+            require(TokenManager115.hasAuthCookies(cookieHeader)) {
+                "115 登录未产生有效会话 Cookie"
+            }
+            val u = Uri.parse(FILES_URL).buildUpon()
+                .appendQueryParameter("cid", "0")
+                .appendQueryParameter("limit", "1")
+                .appendQueryParameter("offset", "0")
+                .appendQueryParameter("aid", "1")
+                .appendQueryParameter("count_folders", "1")
+                .appendQueryParameter("record_open_time", "1")
+                .appendQueryParameter("cur", "1")
+                .appendQueryParameter("show_dir", "1")
+                .build()
+            executeJson(webRequest(u.toString(), cookieHeader, userAgent).get().build(), "登录校验")
+        }
+
     /** List children of [cid]. Pass null/empty for root. */
     suspend fun getFileList(cid: String?, limit: Int = 100, offset: Int = 0): FileListResponse =
         withContext(Dispatchers.IO) {
@@ -100,15 +123,19 @@ object DataManager115 {
         }
     }
 
-    private fun webRequest(url: String): Request.Builder {
-        val cookie = TokenManager115.webCookieHeader
+    private fun webRequest(
+        url: String,
+        cookieHeader: String? = TokenManager115.webCookieHeader,
+        userAgent: String? = TokenManager115.userAgent,
+    ): Request.Builder {
+        val cookie = cookieHeader
             ?: error("missing 115 web session")
         return Request.Builder()
             .url(url)
             .header("Cookie", cookie)
             .header("Referer", "https://115.com/")
             .apply {
-                TokenManager115.userAgent?.takeIf { it.isNotBlank() }?.let {
+                userAgent?.takeIf { it.isNotBlank() }?.let {
                     header("User-Agent", it)
                 }
             }
@@ -127,6 +154,11 @@ object DataManager115 {
     }
 
     private fun requireWebSuccess(json: JSONObject, action: String) {
+        if (isSessionExpired(json)) {
+            // Drop a stale session from older builds as soon as the server
+            // rejects it, so the next 115 entry opens the login flow again.
+            TokenManager115.clear()
+        }
         when (val state = json.opt("state")) {
             is Boolean -> require(state) { "$action rejected: ${errorMessage(json)}" }
             is Number -> require(state.toInt() != 0) { "$action rejected: ${errorMessage(json)}" }
@@ -140,10 +172,16 @@ object DataManager115 {
         }
     }
 
+    private fun isSessionExpired(json: JSONObject): Boolean =
+        json.optInt("errno", 0) == SESSION_EXPIRED_ERRNO ||
+            json.optInt("errNo", 0) == SESSION_EXPIRED_ERRNO
+
     private fun errorMessage(json: JSONObject): String =
         json.optString("error").ifEmpty {
             json.optString("message").ifEmpty { json.optString("msg", "unknown error") }
         }
+
+    private const val SESSION_EXPIRED_ERRNO = 990001
 
     private fun findArray(json: JSONObject, vararg keys: String): JSONArray? {
         for (key in keys) {

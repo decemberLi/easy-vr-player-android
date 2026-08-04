@@ -17,9 +17,15 @@ import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
+import space.vrplayer.cloud115.DataManager115
 import space.vrplayer.cloud115.TokenManager115
+import java.security.MessageDigest
 
 /**
  * Hosts the real 115 web login page.  Once the page reports a logged-in user,
@@ -29,6 +35,9 @@ import space.vrplayer.cloud115.TokenManager115
 class AuthWebViewActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private var sessionCaptured = false
+    private var sessionValidationInProgress = false
+    private var lastValidationFingerprint: String? = null
+    private var lastValidationAtMillis = 0L
     private val sessionPollHandler = Handler(Looper.getMainLooper())
     private val sessionPoll = object : Runnable {
         override fun run() {
@@ -78,20 +87,49 @@ class AuthWebViewActivity : ComponentActivity() {
             )
             if (!TokenManager115.hasAuthCookies(cookieHeader)) return@evaluateJavascript
 
-            runCatching {
-                TokenManager115.persistWebSession(
-                    jsCookieHeader = cookieHeader,
-                    jsToken = snapshot.token,
-                    userId = snapshot.userId,
-                    userAgent = view.settings.userAgentString,
-                )
-            }.onSuccess {
-                sessionCaptured = true
-                Log.i(TAG, "captured 115 web session")
-                setResult(RESULT_OK)
-                finish()
-            }.onFailure {
-                Log.w(TAG, "failed to persist 115 web session", it)
+            val candidate = cookieHeader ?: return@evaluateJavascript
+            val fingerprint = fingerprint(candidate)
+            val now = System.currentTimeMillis()
+            if (sessionValidationInProgress ||
+                (fingerprint == lastValidationFingerprint && now - lastValidationAtMillis < SESSION_RETRY_DELAY_MS)
+            ) {
+                return@evaluateJavascript
+            }
+
+            sessionValidationInProgress = true
+            lastValidationFingerprint = fingerprint
+            lastValidationAtMillis = now
+            val userAgent = view.settings.userAgentString
+            lifecycleScope.launch(Dispatchers.IO) {
+                val validation = runCatching {
+                    // Cookie names alone are not proof of a valid login. Verify
+                    // the exact cookie header through the same native endpoint
+                    // used by the file list before persisting the session.
+                    DataManager115.validateWebSession(candidate, userAgent)
+                }
+                withContext(Dispatchers.Main) {
+                    sessionValidationInProgress = false
+                    if (validation.isSuccess) {
+                        if (isFinishing || isDestroyed) return@withContext
+                        runCatching {
+                            TokenManager115.persistWebSession(
+                                jsCookieHeader = candidate,
+                                jsToken = snapshot.token,
+                                userId = snapshot.userId,
+                                userAgent = userAgent,
+                            )
+                        }.onSuccess {
+                            sessionCaptured = true
+                            Log.i(TAG, "validated and captured 115 web session")
+                            setResult(RESULT_OK)
+                            finish()
+                        }.onFailure {
+                            Log.w(TAG, "failed to persist validated 115 web session", it)
+                        }
+                    } else {
+                        Log.w(TAG, "115 web session validation failed", validation.exceptionOrNull())
+                    }
+                }
             }
         }
     }
@@ -146,6 +184,12 @@ class AuthWebViewActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "AuthWebViewActivity"
+        private const val SESSION_RETRY_DELAY_MS = 5_000L
+
+        private fun fingerprint(value: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+            return digest.joinToString("") { byte -> "%02x".format(byte) }
+        }
 
         /**
          * Read only token-like values.  We do not export the whole localStorage
