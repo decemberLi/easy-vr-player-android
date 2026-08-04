@@ -296,7 +296,11 @@ private fun QualityChooserDialog(
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val label = if (o.title == "原画") "原画" else "${o.title}（${o.width}×${o.height}）"
+                        val label = when {
+                            o.width > 0 && o.height > 0 -> "${o.title}（${o.width}×${o.height}）"
+                            o.title == "原画" -> "原画（分辨率未知）"
+                            else -> o.title
+                        }
                         Text(label, style = MaterialTheme.typography.titleMedium)
                     }
                 }

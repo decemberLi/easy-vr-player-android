@@ -12,6 +12,7 @@ import space.vrplayer.cloud115.models.FileListResponse
 import space.vrplayer.cloud115.models.VideoUrl115
 import space.vrplayer.cloud115.models.toJsonObjectList
 import space.vrplayer.net.HttpClient
+import java.net.URI
 
 /**
  * 115 web-session API used by the player.
@@ -85,7 +86,7 @@ object DataManager115 {
             .appendQueryParameter("local", "0")
             .build()
         val json = executeJson(webRequest(u.toString()).get().build(), "video")
-        parseVideoUrls(json)
+        parseVideoUrls(json).flatMap(::expandHlsVariants)
     }
 
     /**
@@ -130,6 +131,60 @@ object DataManager115 {
         )
         return parseVideoValue(value)
             .filter { isHttpUrl(it.url) }
+    }
+
+    private fun expandHlsVariants(option: VideoUrl115): List<VideoUrl115> {
+        if (!option.url.contains(".m3u8", ignoreCase = true)) return listOf(option)
+        val playlist = runCatching {
+            executeText(webRequest(option.url).get().build(), "HLS 播放列表")
+        }.getOrNull() ?: return listOf(option)
+        val variants = parseHlsVariants(option.url, playlist)
+        return variants.ifEmpty { listOf(option) }
+    }
+
+    private fun parseHlsVariants(baseUrl: String, playlist: String): List<VideoUrl115> {
+        val lines = playlist.lineSequence().map(String::trim).toList()
+        return buildList {
+            lines.forEachIndexed { index, line ->
+                if (!line.startsWith("#EXT-X-STREAM-INF:")) return@forEachIndexed
+                val attributes = parseHlsAttributes(line.substringAfter(':'))
+                val variantLine = lines.drop(index + 1)
+                    .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                    ?: return@forEachIndexed
+                val resolution = attributes["RESOLUTION"]?.split('x', limit = 2)
+                val width = resolution?.getOrNull(0)?.toIntOrNull() ?: 0
+                val height = resolution?.getOrNull(1)?.toIntOrNull() ?: 0
+                val variantUrl = runCatching { URI(baseUrl).resolve(variantLine).toString() }
+                    .getOrNull()
+                    ?.takeIf(::isHttpUrl)
+                    ?: return@forEachIndexed
+                add(
+                    VideoUrl115(
+                        title = qualityTitle(height),
+                        url = variantUrl,
+                        width = width,
+                        height = height,
+                        definitionN = height,
+                    ),
+                )
+            }
+        }.distinctBy { it.url }
+    }
+
+    private fun parseHlsAttributes(value: String): Map<String, String> =
+        value.split(',').mapNotNull { item ->
+            val separator = item.indexOf('=')
+            if (separator <= 0) return@mapNotNull null
+            item.substring(0, separator).trim() to item.substring(separator + 1).trim().trim('"')
+        }.toMap()
+
+    private fun qualityTitle(height: Int): String = when {
+        height >= 2160 -> "4K"
+        height >= 1440 -> "2K"
+        height >= 1080 -> "1080P"
+        height >= 720 -> "720P"
+        height > 0 -> "${height}P"
+        else -> "未知清晰度"
     }
 
     private fun parseVideoValue(value: Any?): List<VideoUrl115> = when (value) {
@@ -194,6 +249,16 @@ object DataManager115 {
             val json = JSONObject(body)
             requireWebSuccess(json, action)
             return json
+        }
+    }
+
+    private fun executeText(request: Request, action: String): String {
+        HttpClient.client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            require(response.isSuccessful) {
+                "$action failed http=${response.code}"
+            }
+            return body
         }
     }
 
