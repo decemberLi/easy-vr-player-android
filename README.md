@@ -1,6 +1,6 @@
 # VR Player（Quest 3）
 
-Meta Quest 3 原生 VR 播放器。支持本地视频（SAF 选择器）、115 网盘（App 内 WebView 登录 + 网页会话凭据 + 多清晰度 + 原画走本地 HTTP 代理边下边播）、VR180 半球 SBS 立体投影，沉浸空间内含播放/暂停 / ±15s / 进度条控制面板。
+Meta Quest 3 原生 VR 播放器。支持本地视频（SAF 选择器）、115 网盘（App 内 WebView 登录 + 网页会话凭据 + HLS 多清晰度 + 可用时原画下载直链边下边播）、普通手机播放、VR180 半球 SBS 立体投影，沉浸空间内含播放/暂停 / ±15s / 进度条控制面板。
 
 > 本项目的 iOS / visionOS 版本见：[decemberLi/pan_player](https://github.com/decemberLi/pan_player)（SwiftUI + RealityKit + KSPlayer）。两个仓库共用本地代理语义和 VR180 网格算法，可互为参考实现。
 
@@ -52,7 +52,7 @@ vr-player/
 
 ## 首次构建
 
-1. 进入工程目录：`cd /Users/dec/Documents/mine/vr-player`
+1. 进入工程目录：`cd /Users/easeus/Documents/mine/easy-vr-player-android`
 2. 用 Android Studio "Open Existing Project" 打开。它会自动生成 `gradlew`、`gradle/wrapper/gradle-wrapper.jar` 和 `local.properties`（指向 SDK / NDK）。
 3. 或者命令行里：
     ```bash
@@ -81,15 +81,26 @@ adb push your-vr180-sbs.mp4 /sdcard/Movies/
 
 主页点 "115 网盘" → 弹出登录提示 → 确定 → 内嵌 WebView 加载 115 网页端 → 完成登录后，应用通过 JS 读取网页登录状态，并用 CookieManager 获取 HttpOnly 会话 cookie，随后加密保存网页会话。再次点击 "115 网盘" 直接进入文件列表。
 
-### 3. 115 播放（原画 = 本地代理转发）
+### 3. 115 播放
 
-进入目录 → 选视频 → "选择视频质量" 弹窗 → 选 "原画"。logcat 里应能看到：
+进入目录 → 选视频 → 先选择播放方式：
+
+- **普通播放**：使用 Android Media3 播放器，适合在手机上验证流程。
+- **VR 播放**：进入 Quest 沉浸式播放器。
+
+随后进入“选择视频质量”弹窗：
+
+- HLS 主播放列表中的清晰度会解析成实际分辨率，例如 `720P（1920×800）`，选择后播放对应的固定 HLS 变体。
+- **原画**只在 115 返回真实下载直链时显示。它不会把 HLS 播放地址冒充成原画。
+- 原画直链通过本地 HTTP 代理按 Range 分段边下边播，logcat 里应能看到：
 
 ```
 LocalHttpProxy: forward client=GET range=bytes=0-8388607 url=https://...
 ```
 
-ExoPlayer 会按 8 MiB 块持续向本地代理请求，代理转发到 115 上游。
+ExoPlayer 会按 8 MiB 块持续向本地代理请求，代理转发到 115 上游，并携带网页登录会话所需的 Cookie / User-Agent。
+
+115 网页下载接口可能拒绝较大的文件并返回“文件大小超出限制，请使用 115 电脑端下载”。这种情况下不会显示“原画”下载项，只显示可用的 HLS 清晰度。
 
 ### 4. 沉浸空间内的控制面板
 
@@ -110,11 +121,12 @@ ExoPlayer 会按 8 MiB 块持续向本地代理请求，代理转发到 115 上�
 | 进入沉浸空间后黑屏 | logcat `OpenXR call failed` 关键字；确认 Quest OS 已启用 OpenXR runtime（默认开） |
 | 视频画面拉伸 / 上下颠倒 | 视频不是 SBS VR180。临时把 `NativeBridge.setStereoMode(StereoMode.Mono.raw)` 试一下 |
 | 115 登录后仍提示未登录 | 确认 WebView 已完成 115 登录；清除 115 登录后重新进入 WebView。检查 logcat 中 `AuthWebViewActivity` 和 `DataManager115`，不要打印或提交 Cookie 内容 |
-| 115 原画卡住 | logcat 看 `LocalHttpProxy` 是否有 `502 Bad Gateway`；签名失效就重新选清晰度 |
+| 115 原画不可用 | 原画要求真实下载直链；如果接口返回文件过大或没有 `download_url`，只能选择 HLS 清晰度 |
+| 115 原画卡住 | logcat 看 `LocalHttpProxy` 是否有 `502 Bad Gateway`；下载直链签名失效就重新选择质量 |
 | 控制面板射线偏 | 确认 Quest 手柄已连接并处于追踪状态；logcat 查看 `controller bindings suggested` 是否包含 Touch Plus 或 Oculus Touch profile |
 
 ## 后续工作（v0 暂未做）
 
-- HLS 多分辨率切换 UI（Media3 已自动 ABR；把 trackSelector 暴露给面板即可）
+- 播放过程中手动切换 HLS 清晰度（当前已支持播放前选择固定清晰度）
 - 投影模式选择 UI（VR180 / VR360 / 2D 平面）
 - Spatial Video / MV-HEVC 拆流（Quest 3 解码器对此格式支持有限）
