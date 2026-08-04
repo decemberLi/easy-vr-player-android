@@ -62,7 +62,13 @@ class AuthWebViewActivity : ComponentActivity() {
                 cacheMode = WebSettings.LOAD_DEFAULT
                 useWideViewPort = true
                 loadWithOverviewMode = true
-                userAgentString = WebSettings.getDefaultUserAgent(this@AuthWebViewActivity)
+                // 115 hides the desktop login entry on its mobile layout. Use
+                // a desktop Chrome identity so the WebView receives the same
+                // page and login controls as a desktop browser.
+                userAgentString = DESKTOP_USER_AGENT
+                setSupportZoom(true)
+                builtInZoomControls = true
+                displayZoomControls = false
             }
             webViewClient = AuthClient(
                 onPageFinished = { view -> inspectSession(view) },
@@ -185,6 +191,9 @@ class AuthWebViewActivity : ComponentActivity() {
     companion object {
         private const val TAG = "AuthWebViewActivity"
         private const val SESSION_RETRY_DELAY_MS = 5_000L
+        private const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/150.0.7871.181 Safari/537.36"
 
         private fun fingerprint(value: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
