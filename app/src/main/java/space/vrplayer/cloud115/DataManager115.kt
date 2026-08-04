@@ -81,14 +81,11 @@ object DataManager115 {
         ensureWebSession()
         val u = Uri.parse(VIDEO_URL).buildUpon()
             .appendQueryParameter("pickcode", pickCode)
+            .appendQueryParameter("share_id", "0")
             .appendQueryParameter("local", "0")
             .build()
         val json = executeJson(webRequest(u.toString()).get().build(), "video")
-        findArray(json, "video_url", "video_url_list", "urls", "list", "data")
-            ?.toJsonObjectList()
-            ?.map(VideoUrl115::fromJson)
-            ?.filter { it.url.isNotEmpty() }
-            .orEmpty()
+        parseVideoUrls(json)
     }
 
     /**
@@ -101,10 +98,13 @@ object DataManager115 {
         runCatching {
             val video = Uri.parse(VIDEO_URL).buildUpon()
                 .appendQueryParameter("pickcode", pickCode)
+                .appendQueryParameter("share_id", "0")
                 .appendQueryParameter("local", "1")
                 .build()
             val videoJson = executeJson(webRequest(video.toString()).get().build(), "video download")
-            findString(videoJson, "download_url", "file_url", "file_url_302")
+            parseVideoUrls(videoJson).firstOrNull()?.url
+                ?: findString(videoJson, "video_url", "download_url", "file_url", "file_url_302")
+                ?.takeIf(::isHttpUrl)
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
             val download = Uri.parse(DOWNLOAD_URL).buildUpon()
                 .appendQueryParameter("pickcode", pickCode)
@@ -112,9 +112,53 @@ object DataManager115 {
                 .build()
             val json = executeJson(webRequest(download.toString()).get().build(), "download")
             findString(json, "file_url", "file_url_302", "url")
+                ?.takeIf(::isHttpUrl)
         }.onFailure {
             Log.w(TAG, "web download URL unavailable", it)
         }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun parseVideoUrls(json: JSONObject): List<VideoUrl115> {
+        val value = findValue(
+            json,
+            "video_url",
+            "video_url_list",
+            "urls",
+            "list",
+            "file_url",
+            "data",
+        )
+        return parseVideoValue(value)
+            .filter { isHttpUrl(it.url) }
+    }
+
+    private fun parseVideoValue(value: Any?): List<VideoUrl115> = when (value) {
+        is JSONArray -> buildList {
+            for (i in 0 until value.length()) {
+                addAll(parseVideoValue(value.opt(i)))
+            }
+        }
+        is JSONObject -> {
+            val directUrl = findString(value, "url", "file_url", "download_url", "video_url")
+            if (directUrl != null) {
+                listOf(VideoUrl115.fromJson(value, directUrl))
+            } else {
+                buildList {
+                    val iterator = value.keys()
+                    while (iterator.hasNext()) {
+                        val key = iterator.next()
+                        val nested = value.opt(key)
+                        if (nested is String && isHttpUrl(nested)) {
+                            add(VideoUrl115.original(nested).copy(title = key))
+                        } else {
+                            addAll(parseVideoValue(nested))
+                        }
+                    }
+                }
+            }
+        }
+        is String -> listOf(VideoUrl115.original(value))
+        else -> emptyList()
     }
 
     private fun ensureWebSession() {
@@ -200,7 +244,10 @@ object DataManager115 {
             when (value) {
                 is JSONObject -> {
                     for (key in wanted) {
-                        value.optString(key, "").takeIf { it.isNotBlank() }?.let { return it }
+                        val raw = value.opt(key)
+                        if (raw is String) {
+                            raw.takeIf { it.isNotBlank() }?.let { return it }
+                        }
                     }
                     val iterator = value.keys()
                     while (iterator.hasNext()) {
@@ -217,6 +264,35 @@ object DataManager115 {
         }
         return walk(json, 0)
     }
+
+    private fun findValue(json: JSONObject, vararg keys: String): Any? {
+        val wanted = keys.toSet()
+        fun walk(value: Any?, depth: Int): Any? {
+            if (depth > 5) return null
+            when (value) {
+                is JSONObject -> {
+                    for (key in wanted) {
+                        if (value.has(key) && !value.isNull(key)) return value.opt(key)
+                    }
+                    val iterator = value.keys()
+                    while (iterator.hasNext()) {
+                        walk(value.opt(iterator.next()), depth + 1)?.let { return it }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until value.length()) {
+                        walk(value.opt(i), depth + 1)?.let { return it }
+                    }
+                }
+            }
+            return null
+        }
+        return walk(json, 0)
+    }
+
+    private fun isHttpUrl(value: String): Boolean =
+        value.startsWith("http://", ignoreCase = true) ||
+            value.startsWith("https://", ignoreCase = true)
 
     private fun firstInt(json: JSONObject, vararg keys: String): Int? {
         for (key in keys) {

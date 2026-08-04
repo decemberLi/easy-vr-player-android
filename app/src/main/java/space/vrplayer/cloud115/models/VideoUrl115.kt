@@ -14,15 +14,27 @@ data class VideoUrl115(
     companion object {
         fun fromJson(o: JSONObject): VideoUrl115 = VideoUrl115(
             title = o.optStringOrNull("title", "definition_name", "quality") ?: "",
-            url = when (val raw = o.opt("url")) {
-                is String -> raw
-                is JSONObject -> raw.optString("url", "")
-                else -> o.optString("file_url", "")
-            },
+            url = urlFromJson(o),
             width = o.optInt("width", o.optInt("w", 0)),
             height = o.optInt("height", o.optInt("h", 0)),
             definitionN = o.optInt("definition_n", o.optInt("definition", 0)),
         )
+
+        fun fromJson(o: JSONObject, resolvedUrl: String): VideoUrl115 = VideoUrl115(
+            title = o.optStringOrNull("title", "definition_name", "quality") ?: "",
+            url = resolvedUrl,
+            width = o.optInt("width", o.optInt("w", 0)),
+            height = o.optInt("height", o.optInt("h", 0)),
+            definitionN = o.optInt("definition_n", o.optInt("definition", 0)),
+        )
+
+        private fun urlFromJson(o: JSONObject): String {
+            val rawUrl = o.opt("url")
+            if (rawUrl is String) return rawUrl
+            if (rawUrl is JSONObject) return rawUrl.optString("url", "")
+            val fileUrl = o.opt("file_url")
+            return if (fileUrl is String) fileUrl else ""
+        }
 
         /** Synthesize an entry for the raw download URL (= "原画"). */
         fun original(downloadUrl: String): VideoUrl115 = VideoUrl115(

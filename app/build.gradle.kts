@@ -100,6 +100,7 @@ dependencies {
     implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.common)
+    implementation(libs.media3.ui)
 
     implementation(libs.okhttp)
     implementation(libs.okhttp.logging)

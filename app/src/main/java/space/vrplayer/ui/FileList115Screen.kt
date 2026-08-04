@@ -63,9 +63,37 @@ fun FileList115Screen(
     var items by remember(cid) { mutableStateOf<List<FileItem115>>(emptyList()) }
     var loading by remember(cid) { mutableStateOf(true) }
     var error by remember(cid) { mutableStateOf<String?>(null) }
-    var qualityChoices by remember { mutableStateOf<Pair<FileItem115, List<VideoUrl115>>?>(null) }
+    var playbackModeChoice by remember { mutableStateOf<FileItem115?>(null) }
+    var qualityChoices by remember { mutableStateOf<QualitySelection?>(null) }
     var resolving by remember { mutableStateOf(false) }
     var playbackError by remember { mutableStateOf<String?>(null) }
+
+    val resolveVideo: (FileItem115, PlayerLauncher.PlaybackMode) -> Unit = { file, mode ->
+        val pickCode = file.pc
+        if (pickCode.isNullOrEmpty()) {
+            playbackError = "这个文件没有可播放的 pick_code"
+        } else {
+            resolving = true
+            coroutineScope.launch {
+                val urlsResult = runCatching { DataManager115.getVideoPlayUrls(pickCode) }
+                val urls = urlsResult.getOrDefault(emptyList())
+                urlsResult.exceptionOrNull()?.let { Log.w(TAG, "getVideoPlayUrls failed", it) }
+                val downloadUrl = runCatching { DataManager115.getFileDownloadUrl(pickCode) }
+                    .onFailure { Log.w(TAG, "getFileDownloadUrl failed", it) }
+                    .getOrNull()
+                val merged = buildList {
+                    addAll(urls.filter { it.url.isNotEmpty() })
+                    if (!downloadUrl.isNullOrEmpty()) add(VideoUrl115.original(downloadUrl))
+                }.distinctBy { it.url }
+                resolving = false
+                if (merged.isNotEmpty()) {
+                    qualityChoices = QualitySelection(file, merged, mode)
+                } else {
+                    playbackError = urlsResult.exceptionOrNull()?.message ?: "没有获取到可播放地址"
+                }
+            }
+        }
+    }
 
     LaunchedEffect(cid) {
         loading = true
@@ -108,30 +136,7 @@ fun FileList115Screen(
                                     onOpenChild(nextCid, handle.fn ?: title)
                                 }
                                 handle.isVideoFile -> {
-                                    val pickCode = handle.pc
-                                    if (pickCode.isNullOrEmpty()) {
-                                        playbackError = "这个文件没有可播放的 pick_code"
-                                        return@FileTile
-                                    }
-                                    resolving = true
-                                    coroutineScope.launch {
-                                        val urlsResult = runCatching { DataManager115.getVideoPlayUrls(pickCode) }
-                                        val urls = urlsResult.getOrDefault(emptyList())
-                                        urlsResult.exceptionOrNull()?.let { Log.w(TAG, "getVideoPlayUrls failed", it) }
-                                        val downloadUrl = runCatching { DataManager115.getFileDownloadUrl(pickCode) }
-                                            .onFailure { Log.w(TAG, "getFileDownloadUrl failed", it) }
-                                            .getOrNull()
-                                        val merged = buildList {
-                                            addAll(urls.filter { it.url.isNotEmpty() })
-                                            if (!downloadUrl.isNullOrEmpty()) add(VideoUrl115.original(downloadUrl))
-                                        }
-                                        resolving = false
-                                        if (merged.isNotEmpty()) {
-                                            qualityChoices = handle to merged
-                                        } else {
-                                            playbackError = urlsResult.exceptionOrNull()?.message ?: "没有获取到可播放地址"
-                                        }
-                                    }
+                                    playbackModeChoice = handle
                                 }
                                 else -> Unit // unsupported
                             }
@@ -144,20 +149,31 @@ fun FileList115Screen(
         }
     }
 
+    val modeChoice = playbackModeChoice
+    if (modeChoice != null) {
+        PlaybackModeDialog(
+            file = modeChoice,
+            onCancel = { playbackModeChoice = null },
+            onSelect = { mode ->
+                playbackModeChoice = null
+                resolveVideo(modeChoice, mode)
+            },
+        )
+    }
+
     val choices = qualityChoices
     if (choices != null) {
         QualityChooserDialog(
-            file = choices.first,
-            options = choices.second,
+            file = choices.file,
+            options = choices.options,
             onCancel = { qualityChoices = null },
             onSelect = { picked ->
                 qualityChoices = null
-                val playUri = if (picked.title == "原画") {
+                val isHls = picked.url.contains(".m3u8", ignoreCase = true)
+                val playUri = if (picked.title == "原画" && !isHls) {
                     Uri.parse(LocalHttpProxy.proxyUrl(picked.url))
-                } else {
-                    Uri.parse(picked.url)
-                }
-                PlayerLauncher.launch(ctx, playUri, title = choices.first.fn)
+                } else Uri.parse(picked.url)
+                PlayerLauncher.launch(ctx, playUri, title = choices.file.fn, mode = choices.mode)
             },
         )
     }
@@ -205,6 +221,58 @@ private fun FileTile(item: FileItem115, onClick: (FileItem115) -> Unit) {
 }
 
 private const val TAG = "FileList115Screen"
+
+private data class QualitySelection(
+    val file: FileItem115,
+    val options: List<VideoUrl115>,
+    val mode: PlayerLauncher.PlaybackMode,
+)
+
+@Composable
+private fun PlaybackModeDialog(
+    file: FileItem115,
+    onCancel: () -> Unit,
+    onSelect: (PlayerLauncher.PlaybackMode) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("选择播放方式") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(file.fn ?: "", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                PlaybackModeOption(
+                    title = "普通播放",
+                    description = "在手机屏幕上播放，适合当前流程测试",
+                    onClick = { onSelect(PlayerLauncher.PlaybackMode.Normal) },
+                )
+                PlaybackModeOption(
+                    title = "VR 播放",
+                    description = "进入沉浸式 VR 播放器",
+                    onClick = { onSelect(PlayerLauncher.PlaybackMode.Vr) },
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onCancel) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun PlaybackModeOption(
+    title: String,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(description, style = MaterialTheme.typography.bodySmall)
+    }
+}
 
 @Composable
 private fun QualityChooserDialog(
