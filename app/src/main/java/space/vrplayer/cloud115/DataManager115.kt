@@ -90,9 +90,9 @@ object DataManager115 {
     }
 
     /**
-     * Returns the original/direct download URL for [pickCode]. The web video
-     * endpoint is preferred because it is not limited to the small-file web
-     * download response; the legacy web download endpoint is a fallback.
+     * Returns the original/direct download URL for [pickCode]. This deliberately
+     * excludes `video_url` (the HLS playback URL), so the "原画" option really
+     * uses a download connection rather than the adaptive video endpoint.
      */
     suspend fun getFileDownloadUrl(pickCode: String): String? = withContext(Dispatchers.IO) {
         ensureWebSession()
@@ -103,8 +103,7 @@ object DataManager115 {
                 .appendQueryParameter("local", "1")
                 .build()
             val videoJson = executeJson(webRequest(video.toString()).get().build(), "video download")
-            parseVideoUrls(videoJson).firstOrNull()?.url
-                ?: findString(videoJson, "video_url", "download_url", "file_url", "file_url_302")
+            findString(videoJson, "download_url", "file_url", "file_url_302")
                 ?.takeIf(::isHttpUrl)
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
             val download = Uri.parse(DOWNLOAD_URL).buildUpon()
