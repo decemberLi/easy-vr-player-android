@@ -4,8 +4,8 @@ import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MultipartBody
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import space.vrplayer.cloud115.models.FileItem115
 import space.vrplayer.cloud115.models.FileListResponse
@@ -14,112 +14,176 @@ import space.vrplayer.cloud115.models.toJsonObjectList
 import space.vrplayer.net.HttpClient
 
 /**
- * Wraps the 115 open APIs used by the player.
+ * 115 web-session API used by the player.
  *
- * Mirrors iOS DataManager115:
- * - GET  /open/ufile/files     (list a directory)
- * - GET  /open/video/play      (multi-resolution streaming URLs)
- * - POST /open/ufile/downurl   (raw download URL for "原画")
+ * These are the same web endpoints used by 115.com after a normal login. They
+ * authenticate with the captured web session cookie, not the unavailable
+ * OpenAPI application token.
  */
 object DataManager115 {
     private const val TAG = "DataManager115"
 
-    private const val FILES_URL = "https://proapi.115.com/open/ufile/files"
-    private const val VIDEO_PLAY_URL = "https://proapi.115.com/open/video/play"
-    private const val DOWNLOAD_URL = "https://proapi.115.com/open/ufile/downurl"
+    private const val WEB_BASE = "https://webapi.115.com"
+    private const val FILES_URL = "$WEB_BASE/files"
+    private const val VIDEO_URL = "$WEB_BASE/files/video"
+    private const val DOWNLOAD_URL = "$WEB_BASE/files/download"
 
-    /** List children of `cid`. Pass null/empty for root. */
+    /** List children of [cid]. Pass null/empty for root. */
     suspend fun getFileList(cid: String?, limit: Int = 100, offset: Int = 0): FileListResponse =
         withContext(Dispatchers.IO) {
-            ensureFreshToken()
-
+            ensureWebSession()
             val u = Uri.parse(FILES_URL).buildUpon()
-                .apply { if (!cid.isNullOrEmpty()) appendQueryParameter("cid", cid) }
+                .appendQueryParameter("cid", cid.orEmpty().ifEmpty { "0" })
                 .appendQueryParameter("limit", limit.toString())
                 .appendQueryParameter("offset", offset.toString())
+                .appendQueryParameter("aid", "1")
+                .appendQueryParameter("count_folders", "1")
+                .appendQueryParameter("record_open_time", "1")
                 .appendQueryParameter("cur", "1")
                 .appendQueryParameter("show_dir", "1")
                 .build()
 
-            val req = Request.Builder()
-                .url(u.toString())
-                .header("Authorization", "Bearer ${TokenManager115.accessToken.orEmpty()}")
-                .get()
-                .build()
-
-            HttpClient.client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                require(resp.isSuccessful) { "files failed http=${resp.code} body=$body" }
-                val json = JSONObject(body)
-                val arr = json.optJSONArray("data")
-                val items = arr?.toJsonObjectList()?.map(FileItem115::fromJson).orEmpty()
-                val total = if (json.has("count") && !json.isNull("count")) json.optInt("count") else null
-                FileListResponse(items, total)
-            }
+            val json = executeJson(webRequest(u.toString()).get().build(), "files")
+            val data = json.optJSONObject("data")
+            val arr = findArray(json, "data", "list", "files", "items")
+                ?.toJsonObjectList()
+                .orEmpty()
+            val total = firstInt(json, "count", "total", "total_count")
+                ?: data?.let { firstInt(it, "count", "total", "total_count") }
+            FileListResponse(arr.map(FileItem115::fromJson), total)
         }
 
     /** Returns the multi-quality stream list (m3u8 / mp4) for a video. */
     suspend fun getVideoPlayUrls(pickCode: String): List<VideoUrl115> = withContext(Dispatchers.IO) {
-        ensureFreshToken()
-
-        val u = Uri.parse(VIDEO_PLAY_URL).buildUpon()
-            .appendQueryParameter("pick_code", pickCode)
+        ensureWebSession()
+        val u = Uri.parse(VIDEO_URL).buildUpon()
+            .appendQueryParameter("pickcode", pickCode)
+            .appendQueryParameter("local", "0")
             .build()
-        val req = Request.Builder()
-            .url(u.toString())
-            .header("Authorization", "Bearer ${TokenManager115.accessToken.orEmpty()}")
-            .get()
-            .build()
-
-        HttpClient.client.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            require(resp.isSuccessful) { "play failed http=${resp.code} body=$body" }
-            val json = JSONObject(body)
-            val data = json.optJSONObject("data") ?: return@withContext emptyList()
-            val arr = data.optJSONArray("video_url") ?: return@withContext emptyList()
-            arr.toJsonObjectList().map(VideoUrl115::fromJson)
-        }
+        val json = executeJson(webRequest(u.toString()).get().build(), "video")
+        findArray(json, "video_url", "video_url_list", "urls", "list", "data")
+            ?.toJsonObjectList()
+            ?.map(VideoUrl115::fromJson)
+            ?.filter { it.url.isNotEmpty() }
+            .orEmpty()
     }
 
     /**
-     * Returns the raw download URL for `pickCode`, or null if unavailable.
-     *
-     * The 115 response shape is awkward: `data` is a dictionary whose single value
-     * is `{ "url": { "url": "<actual>" }, ... }`.
+     * Returns the original/direct download URL for [pickCode]. The web video
+     * endpoint is preferred because it is not limited to the small-file web
+     * download response; the legacy web download endpoint is a fallback.
      */
     suspend fun getFileDownloadUrl(pickCode: String): String? = withContext(Dispatchers.IO) {
-        ensureFreshToken()
+        ensureWebSession()
+        runCatching {
+            val video = Uri.parse(VIDEO_URL).buildUpon()
+                .appendQueryParameter("pickcode", pickCode)
+                .appendQueryParameter("local", "1")
+                .build()
+            val videoJson = executeJson(webRequest(video.toString()).get().build(), "video download")
+            findString(videoJson, "download_url", "file_url", "file_url_302")
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching {
+            val download = Uri.parse(DOWNLOAD_URL).buildUpon()
+                .appendQueryParameter("pickcode", pickCode)
+                .appendQueryParameter("dl", "0")
+                .build()
+            val json = executeJson(webRequest(download.toString()).get().build(), "download")
+            findString(json, "file_url", "file_url_302", "url")
+        }.onFailure {
+            Log.w(TAG, "web download URL unavailable", it)
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
 
-        val u = Uri.parse(DOWNLOAD_URL).buildUpon()
-            .appendQueryParameter("pick_code", pickCode)
-            .build()
-        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("pick_code", pickCode)
-            .build()
-        val req = Request.Builder()
-            .url(u.toString())
-            .header("Authorization", "Bearer ${TokenManager115.accessToken.orEmpty()}")
-            .post(form)
-            .build()
-
-        HttpClient.client.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                Log.w(TAG, "downurl failed http=${resp.code} body=$body")
-                return@withContext null
-            }
-            val json = JSONObject(body)
-            val data = json.optJSONObject("data") ?: return@withContext null
-            val keys = data.keys()
-            if (!keys.hasNext()) return@withContext null
-            val firstKey = keys.next()
-            val item = data.optJSONObject(firstKey) ?: return@withContext null
-            val urlObj = item.optJSONObject("url") ?: return@withContext null
-            urlObj.optString("url", "").ifEmpty { null }
+    private fun ensureWebSession() {
+        check(TokenManager115.isLoggedIn) {
+            "115 登录已失效，请重新在 App 内登录"
         }
     }
 
-    private suspend fun ensureFreshToken() {
-        if (TokenManager115.isExpired) TokenManager115.refresh()
+    private fun webRequest(url: String): Request.Builder {
+        val cookie = TokenManager115.webCookieHeader
+            ?: error("missing 115 web session")
+        return Request.Builder()
+            .url(url)
+            .header("Cookie", cookie)
+            .header("Referer", "https://115.com/")
+            .apply {
+                TokenManager115.userAgent?.takeIf { it.isNotBlank() }?.let {
+                    header("User-Agent", it)
+                }
+            }
+    }
+
+    private fun executeJson(request: Request, action: String): JSONObject {
+        HttpClient.client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            require(response.isSuccessful) {
+                "$action failed http=${response.code} body=${body.take(300)}"
+            }
+            val json = JSONObject(body)
+            requireWebSuccess(json, action)
+            return json
+        }
+    }
+
+    private fun requireWebSuccess(json: JSONObject, action: String) {
+        when (val state = json.opt("state")) {
+            is Boolean -> require(state) { "$action rejected: ${errorMessage(json)}" }
+            is Number -> require(state.toInt() != 0) { "$action rejected: ${errorMessage(json)}" }
+            is String -> require(state != "0" && !state.equals("false", ignoreCase = true)) {
+                "$action rejected: ${errorMessage(json)}"
+            }
+        }
+        val errno = json.optInt("errno", 0)
+        require(errno == 0 || errno == 200) {
+            "$action rejected errno=$errno: ${errorMessage(json)}"
+        }
+    }
+
+    private fun errorMessage(json: JSONObject): String =
+        json.optString("error").ifEmpty {
+            json.optString("message").ifEmpty { json.optString("msg", "unknown error") }
+        }
+
+    private fun findArray(json: JSONObject, vararg keys: String): JSONArray? {
+        for (key in keys) {
+            json.optJSONArray(key)?.let { return it }
+            json.optJSONObject(key)?.let { nested ->
+                findArray(nested, *keys.filterNot { it == key }.toTypedArray())?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun findString(json: JSONObject, vararg keys: String): String? {
+        val wanted = keys.toSet()
+        fun walk(value: Any?, depth: Int): String? {
+            if (depth > 5) return null
+            when (value) {
+                is JSONObject -> {
+                    for (key in wanted) {
+                        value.optString(key, "").takeIf { it.isNotBlank() }?.let { return it }
+                    }
+                    val iterator = value.keys()
+                    while (iterator.hasNext()) {
+                        walk(value.opt(iterator.next()), depth + 1)?.let { return it }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until value.length()) {
+                        walk(value.opt(i), depth + 1)?.let { return it }
+                    }
+                }
+            }
+            return null
+        }
+        return walk(json, 0)
+    }
+
+    private fun firstInt(json: JSONObject, vararg keys: String): Int? {
+        for (key in keys) {
+            if (json.has(key) && !json.isNull(key)) return json.optInt(key)
+        }
+        return null
     }
 }

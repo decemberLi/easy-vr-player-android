@@ -14,6 +14,9 @@ object HttpClient {
         retryOnConnectionFailure(true)
         if (BuildConfig.DEBUG) {
             addInterceptor(HttpLoggingInterceptor().apply {
+                redactHeader("Authorization")
+                redactHeader("Cookie")
+                redactHeader("Set-Cookie")
                 level = HttpLoggingInterceptor.Level.HEADERS
             })
         }

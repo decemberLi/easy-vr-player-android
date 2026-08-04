@@ -49,7 +49,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 115 OAuth web view -->
+        <!-- 115 web login and session capture -->
         <activity
             android:name=".auth.AuthWebViewActivity"
             android:exported="false"

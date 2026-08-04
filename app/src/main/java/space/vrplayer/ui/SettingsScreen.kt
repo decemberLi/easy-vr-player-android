@@ -18,12 +18,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import space.vrplayer.cloud115.TokenManager115
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
     var loggedIn by remember { mutableStateOf(TokenManager115.isLoggedIn) }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -43,7 +45,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             Text("当前登录：${if (loggedIn) "已登录" else "未登录"}")
             Button(
                 onClick = {
-                    TokenManager115.clear()
+                    TokenManager115.clear(context)
                     loggedIn = false
                 },
                 enabled = loggedIn,

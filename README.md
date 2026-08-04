@@ -1,8 +1,8 @@
 # VR Player（Quest 3）
 
-Meta Quest 3 原生 VR 播放器。支持本地视频（SAF 选择器）、115 网盘（OAuth 登录 + 多清晰度 + 原画走本地 HTTP 代理边下边播）、VR180 半球 SBS 立体投影，沉浸空间内含播放/暂停 / ±15s / 进度条控制面板。
+Meta Quest 3 原生 VR 播放器。支持本地视频（SAF 选择器）、115 网盘（App 内 WebView 登录 + 网页会话凭据 + 多清晰度 + 原画走本地 HTTP 代理边下边播）、VR180 半球 SBS 立体投影，沉浸空间内含播放/暂停 / ±15s / 进度条控制面板。
 
-> 本项目的 iOS / visionOS 版本见：[decemberLi/pan_player](https://github.com/decemberLi/pan_player)（SwiftUI + RealityKit + KSPlayer）。两个仓库共用相同的 115 OAuth 协议、本地代理语义和 VR180 网格算法，可互为参考实现。
+> 本项目的 iOS / visionOS 版本见：[decemberLi/pan_player](https://github.com/decemberLi/pan_player)（SwiftUI + RealityKit + KSPlayer）。两个仓库共用本地代理语义和 VR180 网格算法，可互为参考实现。
 
 ## 平台与依赖
 
@@ -29,7 +29,7 @@ vr-player/
         │   ├── VrPlayerApp.kt             Application：初始化 token + 启动本地代理
         │   ├── MainActivity.kt            2D 面板，Compose 三屏导航
         │   ├── ui/                        HomeScreen / FileList115Screen / SettingsScreen
-        │   ├── auth/AuthWebViewActivity.kt 内嵌 WebView 拦截 vrplayer.space?code=...
+        │   ├── auth/AuthWebViewActivity.kt 内嵌 115 网页，JS + CookieManager 捕获网页会话
         │   ├── cloud115/                  TokenManager115 / DataManager115 + 数据模型
         │   ├── proxy/LocalHttpProxy.kt    本地 HTTP 代理（Range / 8 MiB 钳制）
         │   ├── local/SafVideoPicker.kt    SAF 视频选择器
@@ -79,7 +79,7 @@ adb push your-vr180-sbs.mp4 /sdcard/Movies/
 
 ### 2. 115 登录
 
-主页点 "115 网盘" → 弹出登录提示 → 确定 → 内嵌 WebView 加载 [https://passportapi.115.com/open/authorize](https://passportapi.115.com/open/authorize) → 完成登录后被重定向到 `https://vrplayer.space?code=...&state=...`，应用即捕获并兑换 token。再次点击 "115 网盘" 直接进入文件列表。
+主页点 "115 网盘" → 弹出登录提示 → 确定 → 内嵌 WebView 加载 115 网页端 → 完成登录后，应用通过 JS 读取网页登录状态，并用 CookieManager 获取 HttpOnly 会话 cookie，随后加密保存网页会话。再次点击 "115 网盘" 直接进入文件列表。
 
 ### 3. 115 播放（原画 = 本地代理转发）
 
@@ -109,7 +109,7 @@ ExoPlayer 会按 8 MiB 块持续向本地代理请求，代理转发到 115 上�
 | 安装后图标只在 Quest "未知来源" 列表里 | 正常，VR-only 应用都在那。`adb shell am start -n space.vrplayer/.MainActivity` 也能起 |
 | 进入沉浸空间后黑屏 | logcat `OpenXR call failed` 关键字；确认 Quest OS 已启用 OpenXR runtime（默认开） |
 | 视频画面拉伸 / 上下颠倒 | 视频不是 SBS VR180。临时把 `NativeBridge.setStereoMode(StereoMode.Mono.raw)` 试一下 |
-| 115 登录后立刻提示 "获取 token 失败" | 检查 `state` 是否一致；后端 `vocalremover.us/api/115/authCodeToToken/{code}` 是否可达 |
+| 115 登录后仍提示未登录 | 确认 WebView 已完成 115 登录；清除 115 登录后重新进入 WebView。检查 logcat 中 `AuthWebViewActivity` 和 `DataManager115`，不要打印或提交 Cookie 内容 |
 | 115 原画卡住 | logcat 看 `LocalHttpProxy` 是否有 `502 Bad Gateway`；签名失效就重新选清晰度 |
 | 控制面板射线偏 | 确认 Quest 手柄已连接并处于追踪状态；logcat 查看 `controller bindings suggested` 是否包含 Touch Plus 或 Oculus Touch profile |
 
@@ -118,4 +118,3 @@ ExoPlayer 会按 8 MiB 块持续向本地代理请求，代理转发到 115 上�
 - HLS 多分辨率切换 UI（Media3 已自动 ABR；把 trackSelector 暴露给面板即可）
 - 投影模式选择 UI（VR180 / VR360 / 2D 平面）
 - Spatial Video / MV-HEVC 拆流（Quest 3 解码器对此格式支持有限）
-

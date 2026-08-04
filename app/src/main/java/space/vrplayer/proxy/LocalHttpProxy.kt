@@ -1,5 +1,6 @@
 package space.vrplayer.proxy
 
+import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -10,6 +11,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.Request
+import space.vrplayer.cloud115.TokenManager115
 import space.vrplayer.net.HttpClient
 import java.io.BufferedOutputStream
 import java.io.IOException
@@ -203,6 +205,14 @@ object LocalHttpProxy {
             .get()
             .header("Range", upstreamRange)
             .header("Accept", "*/*")
+            .apply {
+                val host = Uri.parse(remoteUrl).host
+                if (TokenManager115.is115Host(host)) {
+                    TokenManager115.webCookieHeader?.let { header("Cookie", it) }
+                    TokenManager115.userAgent?.let { header("User-Agent", it) }
+                    header("Referer", "https://115.com/")
+                }
+            }
             .build()
 
         Log.i(TAG, "forward client=$clientMethod range=$upstreamRange url=$remoteUrl")

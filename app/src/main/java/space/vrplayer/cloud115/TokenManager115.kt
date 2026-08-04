@@ -2,135 +2,142 @@ package space.vrplayer.cloud115
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.net.Uri
+import android.webkit.CookieManager
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.MultipartBody
-import okhttp3.Request
-import org.json.JSONObject
-import space.vrplayer.net.HttpClient
-import java.security.MessageDigest
-import java.util.UUID
 
+/**
+ * Owns the 115 web login session.
+ *
+ * 115's web APIs authenticate with the web session cookie rather than the
+ * OpenAPI Bearer token.  The value is still treated as a token by the app: it
+ * is encrypted at rest and copied into the Cookie header for webapi requests.
+ */
 object TokenManager115 {
     private const val TAG = "TokenManager115"
 
-    private const val CLIENT_ID = "100197637"
-    private const val REDIRECT_URI = "https://vrplayer.space"
-    private const val AUTHORIZE_URL = "https://passportapi.115.com/open/authorize"
-    private const val REFRESH_URL = "https://passportapi.115.com/open/refreshToken"
-    private const val EXCHANGE_BASE = "https://vocalremover.us/api/115/authCodeToToken"
-
-    private const val PREFS = "vrp.115.token"
-    private const val K_ACCESS = "access_token"
-    private const val K_REFRESH = "refresh_token"
-    private const val K_EXPIRES_IN = "expires_in"
-    private const val K_LAST_UPDATE = "last_update_ms"
+    private const val WEB_HOME_URL = "https://115.com/?ct=cloud&ac=home"
+    private const val PREFS = "vrp.115.web-session"
+    private const val K_COOKIE = "cookie_header"
+    private const val K_JS_TOKEN = "js_token"
+    private const val K_USER_ID = "user_id"
+    private const val K_USER_AGENT = "user_agent"
 
     private lateinit var prefs: SharedPreferences
 
-    @Volatile var accessToken: String? = null
+    /** Combined 115.com/webapi.115.com cookie header captured after login. */
+    @Volatile
+    var webCookieHeader: String? = null
         private set
-    @Volatile private var refreshToken: String? = null
-    @Volatile private var expiresInSec: Int = 0
-    @Volatile private var lastUpdateMs: Long = 0
-    @Volatile var lastIssuedState: String? = null
+
+    /** Optional token exposed by the current web page's JS storage. */
+    @Volatile
+    var webJsToken: String? = null
+        private set
+
+    @Volatile
+    var userId: String? = null
+        private set
+
+    @Volatile
+    var userAgent: String? = null
         private set
 
     fun init(context: Context) {
-        prefs = createPrefs(context)
-        accessToken = prefs.getString(K_ACCESS, null)
-        refreshToken = prefs.getString(K_REFRESH, null)
-        expiresInSec = prefs.getInt(K_EXPIRES_IN, 0)
-        lastUpdateMs = prefs.getLong(K_LAST_UPDATE, 0L)
-        Log.i(TAG, "init loaded=${accessToken != null} expiresIn=$expiresInSec lastUpdateMs=$lastUpdateMs")
+        prefs = createPrefs(context.applicationContext)
+        webCookieHeader = prefs.getString(K_COOKIE, null)
+        webJsToken = prefs.getString(K_JS_TOKEN, null)
+        userId = prefs.getString(K_USER_ID, null)
+        userAgent = prefs.getString(K_USER_AGENT, null)
+        Log.i(TAG, "init loaded=${isLoggedIn} userId=${userId ?: "-"}")
     }
 
-    val isLoggedIn: Boolean get() = !accessToken.isNullOrEmpty()
+    val isLoggedIn: Boolean
+        get() = hasAuthCookies(webCookieHeader)
 
-    val isExpired: Boolean
-        get() {
-            if (lastUpdateMs == 0L || expiresInSec == 0) return true
-            val elapsed = (System.currentTimeMillis() - lastUpdateMs) / 1000L
-            return elapsed >= expiresInSec
-        }
-
-    /** Build the authorize URL. Generates a fresh state each call. */
-    fun buildAuthorizeUrl(): String {
-        val state = md5(UUID.randomUUID().toString())
-        lastIssuedState = state
-        val u = Uri.parse(AUTHORIZE_URL).buildUpon()
-            .appendQueryParameter("client_id", CLIENT_ID)
-            .appendQueryParameter("redirect_uri", REDIRECT_URI)
-            .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("state", state)
-            .build()
-        return u.toString()
-    }
-
-    /** Exchange `code` (returned from the WebView redirect) for an access token. */
-    suspend fun exchangeCodeForToken(code: String, state: String) = withContext(Dispatchers.IO) {
-        // Path-style URL: /api/115/authCodeToToken/{code}?state={state}
-        val u = Uri.parse(EXCHANGE_BASE).buildUpon()
-            .appendPath(code)
-            .appendQueryParameter("state", state)
-            .build()
-        val req = Request.Builder().url(u.toString()).get().build()
-        Log.i(TAG, "exchange code url=$u")
-        HttpClient.client.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            require(resp.isSuccessful) { "exchange failed http=${resp.code} body=$body" }
-            persistFromTokenJson(JSONObject(body))
-        }
-    }
-
-    /** Refresh the current token using the stored refresh_token. */
-    suspend fun refresh() = withContext(Dispatchers.IO) {
-        val rt = refreshToken ?: error("no refresh_token")
-        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("refresh_token", rt)
-            .build()
-        val req = Request.Builder().url(REFRESH_URL).post(body).build()
-        Log.i(TAG, "refresh()")
-        HttpClient.client.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            require(resp.isSuccessful) { "refresh failed http=${resp.code} body=$raw" }
-            persistFromTokenJson(JSONObject(raw))
-        }
-    }
-
-    fun clear() {
-        accessToken = null
-        refreshToken = null
-        expiresInSec = 0
-        lastUpdateMs = 0
-        prefs.edit().clear().apply()
-    }
+    fun buildWebLoginUrl(): String = WEB_HOME_URL
 
     /**
-     * Both /authCodeToToken and /refreshToken responses wrap the actual token under a `data` field, e.g.:
-     * { "state": true, "code": 0, "message": "", "data": { "access_token": ..., "refresh_token": ..., "expires_in": ... } }
+     * Persists the web session. [jsCookieHeader] is intentionally accepted in
+     * addition to CookieManager cookies because the web page can expose a
+     * session cookie before Android's cookie store has flushed it.
      */
-    private fun persistFromTokenJson(json: JSONObject) {
-        val data = json.optJSONObject("data") ?: error("token response missing data: $json")
-        val at = data.optString("access_token", null) ?: error("missing access_token")
-        val rt = data.optString("refresh_token", null) ?: error("missing refresh_token")
-        val exp = data.optInt("expires_in", 0)
-        accessToken = at
-        refreshToken = rt
-        expiresInSec = exp
-        lastUpdateMs = System.currentTimeMillis()
+    fun persistWebSession(
+        jsCookieHeader: String?,
+        jsToken: String?,
+        userId: String?,
+        userAgent: String?,
+    ) {
+        val normalizedCookies = normalizeCookieHeader(jsCookieHeader)
+        require(hasAuthCookies(normalizedCookies)) {
+            "115 web login did not produce an authenticated session"
+        }
+
+        webCookieHeader = normalizedCookies
+        webJsToken = jsToken?.takeIf { it.isNotBlank() }
+        this.userId = userId?.takeIf { it.isNotBlank() }
+        this.userAgent = userAgent?.takeIf { it.isNotBlank() }
         prefs.edit()
-            .putString(K_ACCESS, at)
-            .putString(K_REFRESH, rt)
-            .putInt(K_EXPIRES_IN, exp)
-            .putLong(K_LAST_UPDATE, lastUpdateMs)
+            .putString(K_COOKIE, normalizedCookies)
+            .putStringOrRemove(K_JS_TOKEN, webJsToken)
+            .putStringOrRemove(K_USER_ID, this.userId)
+            .putStringOrRemove(K_USER_AGENT, this.userAgent)
             .apply()
-        Log.i(TAG, "persisted token expires_in=$exp")
+        Log.i(TAG, "persisted web session userId=${this.userId ?: "-"}")
     }
+
+    /** Clears both the encrypted session and the WebView cookie store. */
+    fun clear(context: Context? = null) {
+        webCookieHeader = null
+        webJsToken = null
+        userId = null
+        userAgent = null
+        if (::prefs.isInitialized) prefs.edit().clear().apply()
+
+        context?.let {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        }
+    }
+
+    /** Returns a safe copy of all cookie pairs from one or more cookie strings. */
+    fun mergeCookieHeaders(vararg headers: String?): String? {
+        val byName = LinkedHashMap<String, String>()
+        headers.asSequence()
+            .filterNotNull()
+            .flatMap { it.split(';').asSequence() }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it.contains('=') }
+            .forEach { pair ->
+                val name = pair.substringBefore('=').trim()
+                if (name.isNotEmpty()) byName[name] = pair
+            }
+        return byName.values.joinToString("; ").ifEmpty { null }
+    }
+
+    fun hasAuthCookies(cookieHeader: String?): Boolean {
+        if (cookieHeader.isNullOrBlank()) return false
+        val names = cookieHeader.split(';')
+            .asSequence()
+            .map { it.substringBefore('=').trim().uppercase() }
+            .toSet()
+        // UID identifies the logged-in account; the other session cookies are
+        // used by different 115 web/API hosts and may not all be visible at
+        // the same point in WebView navigation.
+        return "UID" in names && names.any { it == "SEID" || it == "CID" || it == "KID" }
+    }
+
+    fun is115Host(host: String?): Boolean {
+        val normalized = host?.lowercase() ?: return false
+        return normalized == "115.com" || normalized.endsWith(".115.com")
+    }
+
+    private fun normalizeCookieHeader(vararg headers: String?): String =
+        mergeCookieHeaders(*headers).orEmpty()
+
+    private fun SharedPreferences.Editor.putStringOrRemove(key: String, value: String?): SharedPreferences.Editor =
+        if (value.isNullOrBlank()) remove(key) else putString(key, value)
 
     private fun createPrefs(ctx: Context): SharedPreferences {
         return try {
@@ -148,10 +155,5 @@ object TokenManager115 {
             Log.w(TAG, "EncryptedSharedPreferences unavailable, falling back to plain prefs", t)
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         }
-    }
-
-    private fun md5(s: String): String {
-        val bytes = MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
     }
 }
