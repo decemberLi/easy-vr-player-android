@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import space.vrplayer.cloud115.TokenManager115
 import space.vrplayer.net.HttpClient
 
 /**
@@ -38,7 +39,8 @@ class PlayerSession(context: Context) {
     private val mediaSourceFactory = DefaultMediaSourceFactory(
         DefaultDataSource.Factory(
             appContext,
-            OkHttpDataSource.Factory(HttpClient.client),
+            OkHttpDataSource.Factory(HttpClient.client)
+                .setDefaultRequestProperties(buildRequestHeaders()),
         )
     )
 
@@ -138,6 +140,16 @@ class PlayerSession(context: Context) {
         player.setVideoSurface(null)
         player.release()
         scope.cancel()
+    }
+
+    /**
+     * The 115 HLS/CDN URLs are session-protected. Keep the immersive player
+     * aligned with PlayerActivity, which already sends these headers.
+     */
+    private fun buildRequestHeaders(): Map<String, String> = buildMap {
+        TokenManager115.webCookieHeader?.let { put("Cookie", it) }
+        TokenManager115.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+        put("Referer", "https://115.com/")
     }
 
     private inner class InternalListener : Player.Listener {
