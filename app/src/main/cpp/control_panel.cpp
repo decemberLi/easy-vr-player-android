@@ -1,7 +1,7 @@
 #include "control_panel.h"
 
 #include <cmath>
-#include <cstring>
+#include <algorithm>
 
 namespace vrp {
 
@@ -40,103 +40,90 @@ void ControlPanel::Create() {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
-    indexCount_ = 6;
+    glGenTextures(2, textures_);
+    glActiveTexture(GL_TEXTURE0);
+    for (GLuint texture : textures_) {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
     LOGI("ControlPanel created");
 }
 
 void ControlPanel::Destroy() {
+    glDeleteTextures(2, textures_);
+    textures_[0] = textures_[1] = 0;
     if (ebo_) { glDeleteBuffers(1, &ebo_); ebo_ = 0; }
     if (vbo_) { glDeleteBuffers(1, &vbo_); vbo_ = 0; }
     if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
-    indexCount_ = 0;
+    opacity_ = hudOpacity_ = 0;
 }
 
-gl::Mat4 ControlPanel::ModelTransform() const {
-    gl::Mat4 scale = gl::MakeScale(width_, height_, 1.0f);
-    gl::Mat4 translate = gl::MakeTranslation(0.0f, verticalOffset_, -distance_);
-    return gl::Multiply(translate, scale);
+void ControlPanel::Place(const gl::Mat4& head) {
+    // Tilt toward the eye midpoint so the near and far edges are equally legible.
+    constexpr float pitch = -0.28f;
+    auto tilt = gl::MakeIdentity();
+    tilt.m[5] = tilt.m[10] = std::cos(pitch);
+    tilt.m[6] = std::sin(pitch);
+    tilt.m[9] = -tilt.m[6];
+    pose_ = gl::Multiply(gl::Multiply(head, tilt), gl::MakeTranslation(0, 0, -1.55f));
 }
 
-void ControlPanel::Draw(GLuint program, const gl::Mat4& view0, const gl::Mat4& view1,
-                       const gl::Mat4& proj0, const gl::Mat4& proj1, const HitResult& hover) {
-    if (!program || !vao_) return;
+ControlPanel::HitResult ControlPanel::HitTestRay(const float origin[3], const float direction[3]) const {
+    const float* m = pose_.m;
+    auto dot = [&](const float* v, int axis) {
+        return v[0] * m[axis] + v[1] * m[axis+1] + v[2] * m[axis+2];
+    };
+    const float dz = dot(direction, 8);
+    if (dz >= -0.0001f) return {};
+    float offset[3];
+    for (int i = 0; i < 3; ++i) offset[i] = origin[i] - m[12+i];
+    const float t = -dot(offset, 8) / dz;
+    if (t <= 0) return {};
+    // Keep out-of-bounds coordinates during a captured drag, even past either endpoint.
+    return {0.5f + (dot(offset, 0) + t * dot(direction, 0)) / width_,
+            0.5f - (dot(offset, 4) + t * dot(direction, 4)) / height_, t};
+}
+
+void ControlPanel::Draw(GLuint program, const gl::Mat4 views[2], const gl::Mat4 projections[2],
+                        const gl::Mat4& head, const HitResult& hit, bool interactive,
+                        bool showPanel, bool showHud, float elapsed) {
+    opacity_ = std::clamp(opacity_ + (showPanel ? elapsed : -elapsed) / .18f, 0.f, 1.f);
+    hudOpacity_ = std::clamp(hudOpacity_ + (showHud ? elapsed : -elapsed) / .12f, 0.f, 1.f);
+    if (!program || !vao_ || (opacity_ == 0 && hudOpacity_ == 0)) return;
 
     glUseProgram(program);
-
-    GLint locView  = glGetUniformLocation(program, "u_view");
-    GLint locProj  = glGetUniformLocation(program, "u_proj");
-    GLint locModel = glGetUniformLocation(program, "u_model");
-    GLint locProgress = glGetUniformLocation(program, "u_progress");
-    GLint locPlaying  = glGetUniformLocation(program, "u_isPlaying");
-    GLint locLoading  = glGetUniformLocation(program, "u_isLoading");
-    GLint locPointerU = glGetUniformLocation(program, "u_pointerU");
-    GLint locPointerV = glGetUniformLocation(program, "u_pointerV");
-    GLint locCurrentSeconds = glGetUniformLocation(program, "u_currentSeconds");
-    GLint locDurationSeconds = glGetUniformLocation(program, "u_durationSeconds");
-
-    float views[32];
-    std::memcpy(views,      view0.m, sizeof(view0.m));
-    std::memcpy(views + 16, view1.m, sizeof(view1.m));
-    glUniformMatrix4fv(locView, 2, GL_FALSE, views);
-
-    float projs[32];
-    std::memcpy(projs,      proj0.m, sizeof(proj0.m));
-    std::memcpy(projs + 16, proj1.m, sizeof(proj1.m));
-    glUniformMatrix4fv(locProj, 2, GL_FALSE, projs);
-
-    gl::Mat4 model = ModelTransform();
-    glUniformMatrix4fv(locModel, 1, GL_FALSE, model.m);
-
-    glUniform1f(locProgress, progress_);
-    glUniform1i(locPlaying,  isPlaying_ ? 1 : 0);
-    glUniform1i(locLoading,  isLoading_ ? 1 : 0);
-    glUniform1f(locPointerU, hover.u);
-    glUniform1f(locPointerV, hover.v);
-    glUniform1i(locCurrentSeconds, int(currentMs_ / 1000));
-    glUniform1i(locDurationSeconds, int(durationMs_ / 1000));
-
+    glUniformMatrix4fv(glGetUniformLocation(program, "u_view"), 2, GL_FALSE, views[0].m);
+    glUniformMatrix4fv(glGetUniformLocation(program, "u_proj"), 2, GL_FALSE, projections[0].m);
+    glActiveTexture(GL_TEXTURE0);
+    glUniform1i(glGetUniformLocation(program, "u_texture"), 0);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); // Android bitmap pixels are premultiplied.
     glDisable(GL_DEPTH_TEST);
-
     glBindVertexArray(vao_);
-    glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr);
+    auto draw = [&](GLuint tex, const gl::Mat4& model, float alpha, bool pointer) {
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glUniformMatrix4fv(glGetUniformLocation(program, "u_model"), 1, GL_FALSE, model.m);
+        glUniform1f(glGetUniformLocation(program, "u_opacity"), alpha * alpha * (3 - 2 * alpha));
+        glUniform3f(glGetUniformLocation(program, "u_pointer"),
+                    pointer ? hit.u : -1, pointer ? hit.v : -1, interactive ? 14.f : 10.f);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+    };
+    if (opacity_ > 0) {
+        draw(textures_[0], gl::Multiply(pose_, gl::MakeScale(width_, height_, 1)), opacity_,
+             showPanel && hit.Inside());
+    }
+    if (hudOpacity_ > 0) {
+        const auto hud = gl::Multiply(head, gl::MakeTranslation(0, 0, -1.5f));
+        draw(textures_[1], gl::Multiply(hud, gl::MakeScale(.56f, .1225f, 1)), hudOpacity_, false);
+    }
     glBindVertexArray(0);
-
+    glBindTexture(GL_TEXTURE_2D, 0);
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
-}
-
-ControlPanel::HitResult ControlPanel::HitTestRay(float ox, float oy, float oz,
-                                                 float dx, float dy, float dz) const {
-    HitResult r;
-    // Plane in world space: panel centred at (0, verticalOffset, -distance_)
-    // and parallel to XY → plane equation z = -distance_.
-    if (std::abs(dz) < 1e-5f) return r;
-    float t = (-distance_ - oz) / dz;
-    if (t <= 0.0f) return r;
-    float px = ox + dx * t;
-    float py = oy + dy * t;
-    float halfW = width_ * 0.5f;
-    float halfH = height_ * 0.5f;
-    float localX = px;
-    float localY = py - verticalOffset_;
-    if (localX < -halfW || localX > halfW || localY < -halfH || localY > halfH) return r;
-
-    r.u = (localX + halfW) / width_;
-    r.v = (localY + halfH) / height_;
-    r.rayDistance = t;
-    if (r.u < 0.15f) {
-        r.region = Region_Minus15;
-    } else if (r.u < 0.30f) {
-        r.region = Region_PlayPause;
-    } else if (r.u < 0.45f) {
-        r.region = Region_Plus15;
-    } else if (r.u >= 0.45f) {
-        r.region = Region_Scrubber;
-        r.scrubFraction = (r.u - 0.45f) / 0.55f;
-    }
-    return r;
 }
 
 }  // namespace vrp

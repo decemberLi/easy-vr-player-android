@@ -37,20 +37,8 @@ JNIEXPORT void JNICALL JNI_FN(postFrameAvailable)(JNIEnv* /*env*/, jobject /*thi
     vrp::OpenXRApp::Get().PostFrameAvailable();
 }
 
-JNIEXPORT void JNICALL JNI_FN(setPlaybackState)(JNIEnv* /*env*/, jobject /*thiz*/,
-                                                jboolean isPlaying, jboolean isLoading,
-                                                jlong currentMs, jlong durationMs) {
-    vrp::OpenXRApp::Get().SetPlaybackState(isPlaying, isLoading,
-                                           static_cast<long long>(currentMs),
-                                           static_cast<long long>(durationMs));
-}
-
 JNIEXPORT void JNICALL JNI_FN(setStereoMode)(JNIEnv* /*env*/, jobject /*thiz*/, jint mode) {
     vrp::OpenXRApp::Get().SetStereoMode(int(mode));
-}
-
-JNIEXPORT void JNICALL JNI_FN(setCallback)(JNIEnv* env, jobject /*thiz*/, jobject callback) {
-    vrp::OpenXRApp::Get().SetCallback(env, callback);
 }
 
 }  // extern "C"

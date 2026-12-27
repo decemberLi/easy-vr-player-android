@@ -34,9 +34,6 @@ namespace vrp {
 
 namespace {
 
-constexpr auto kPanelAutoHideDelay = std::chrono::seconds(3);
-constexpr float kThumbstickPressThreshold = 0.65f;
-constexpr double kThumbstickSeekSpeedMsPerSecond = 20000.0;
 constexpr float kEyeBufferScale = 1.25f;
 constexpr int kTargetMsaaSamples = 4;
 
@@ -105,12 +102,6 @@ bool Normalize3(float& x, float& y, float& z) {
     return true;
 }
 
-int AxisDirection(float value) {
-    if (value >= kThumbstickPressThreshold) return 1;
-    if (value <= -kThumbstickPressThreshold) return -1;
-    return 0;
-}
-
 void RotateVectorByQuat(const XrQuaternionf& q,
                         float vx, float vy, float vz,
                         float& ox, float& oy, float& oz) {
@@ -170,7 +161,10 @@ void OpenXRApp::Create(JNIEnv* env, JavaVM* jvm, jobject activity) {
         return;
     }
     activityGlobal_ = env->NewGlobalRef(activity);
-    if (!activityGlobal_ || !CreateXrInstance()) {
+    jclass activityClass = env->GetObjectClass(activity);
+    midVrFrame_ = env->GetMethodID(activityClass, "onVrFrame", "(IIIFFFFFFFF)I");
+    env->DeleteLocalRef(activityClass);
+    if (!activityGlobal_ || !midVrFrame_ || !CreateXrInstance()) {
         if (activityGlobal_) env->DeleteGlobalRef(activityGlobal_);
         activityGlobal_ = nullptr;
         initFailed_ = true;
@@ -193,33 +187,15 @@ void OpenXRApp::Destroy() {
             pendingSurfaceTexture_ = nullptr;
         }
         needsAttach_ = false;
-        if (callbackGlobal_) { env->DeleteGlobalRef(callbackGlobal_); callbackGlobal_ = nullptr; }
         if (activityGlobal_) { env->DeleteGlobalRef(activityGlobal_); activityGlobal_ = nullptr; }
     }
-    midPlayPause_ = midSeekRel_ = midSeekFrac_ = midExit_ = nullptr;
+    midVrFrame_ = nullptr;
     textureReady_ = false;
     initFailed_ = false;
 }
 
 void OpenXRApp::Resume() { resumed_ = true; }
 void OpenXRApp::Pause()  { resumed_ = false; }
-
-void OpenXRApp::SetCallback(JNIEnv* env, jobject callback) {
-    if (callbackGlobal_) {
-        env->DeleteGlobalRef(callbackGlobal_);
-        callbackGlobal_ = nullptr;
-        midPlayPause_ = midSeekRel_ = midSeekFrac_ = nullptr;
-    }
-    if (callback) {
-        callbackGlobal_ = env->NewGlobalRef(callback);
-        jclass cls = env->GetObjectClass(callbackGlobal_);
-        midPlayPause_ = env->GetMethodID(cls, "onPlayPause", "()V");
-        midSeekRel_   = env->GetMethodID(cls, "onSeekRelative", "(J)V");
-        midSeekFrac_  = env->GetMethodID(cls, "onSeekFraction", "(F)V");
-        midExit_      = env->GetMethodID(cls, "onExit", "()V");
-        env->DeleteLocalRef(cls);
-    }
-}
 
 GLuint OpenXRApp::AcquireVideoTextureId() {
     while (running_.load() &&
@@ -573,6 +549,18 @@ bool OpenXRApp::InitGlResources() {
         XR_OK(xrCreateAction(actionSet_, &aci, &thumbstickClickAction_));
     }
 
+    {
+        XrActionCreateInfo aci{ XR_TYPE_ACTION_CREATE_INFO };
+        std::strcpy(aci.actionName, "feedback");
+        std::strcpy(aci.localizedActionName, "Button feedback");
+        aci.actionType = XR_ACTION_TYPE_VIBRATION_OUTPUT;
+        aci.countSubactionPaths = 2;
+        aci.subactionPaths = subactionPaths_;
+        XR_OK(xrCreateAction(actionSet_, &aci, &hapticAction_));
+    }
+    XrPath leftHaptic, rightHaptic;
+    XR_OK(xrStringToPath(instance_, "/user/hand/left/output/haptic", &leftHaptic));
+    XR_OK(xrStringToPath(instance_, "/user/hand/right/output/haptic", &rightHaptic));
     XrPath leftTrig, rightTrig, leftAim, rightAim;
     XrPath rightA, rightB;
     XrPath leftThumbX, rightThumbX, leftThumbY, rightThumbY;
@@ -590,7 +578,9 @@ bool OpenXRApp::InitGlResources() {
     XR_OK(xrStringToPath(instance_, "/user/hand/left/input/thumbstick/click", &leftThumbClick));
     XR_OK(xrStringToPath(instance_, "/user/hand/right/input/thumbstick/click", &rightThumbClick));
 
-    std::array<XrActionSuggestedBinding, 12> suggested = {{
+    std::array<XrActionSuggestedBinding, 14> suggested = {{
+        { hapticAction_, leftHaptic },
+        { hapticAction_, rightHaptic },
         { triggerAction_, leftTrig },
         { triggerAction_, rightTrig },
         { aimPoseAction_, leftAim },
@@ -656,9 +646,9 @@ bool OpenXRApp::InitGlResources() {
     mesh_.Create(2.0f, 180.0f, 180.0f);
     panel_.Create();
     if (!CreatePointerResources()) return false;
-    panelVisible_ = true;
-    panelLastInteractionTime_ = std::chrono::steady_clock::now();
-    lastThumbstickSeekTime_ = panelLastInteractionTime_;
+    placementPending_ = true;
+    triggerHeld_[0] = triggerHeld_[1] = false;
+    lastFrame_ = std::chrono::steady_clock::now();
     videoTex_.CreateTexture();
     fbo_.Create(swapchainWidth_, swapchainHeight_, ChooseFramebufferSamples());
     textureReady_ = true;
@@ -722,8 +712,7 @@ bool OpenXRApp::LocateControllerRay(int hand, XrTime displayTime, ControllerRay&
                        ray.direction[0], ray.direction[1], ray.direction[2]);
     if (!Normalize3(ray.direction[0], ray.direction[1], ray.direction[2])) return false;
 
-    ray.hover = panel_.HitTestRay(ray.origin[0], ray.origin[1], ray.origin[2],
-                                  ray.direction[0], ray.direction[1], ray.direction[2]);
+    ray.hover = panel_.HitTestRay(ray.origin, ray.direction);
     ray.valid = true;
     return true;
 }
@@ -735,7 +724,7 @@ void OpenXRApp::DrawControllerRay(const ControllerRay& ray,
     if (!ray.valid || !pointerProgram_ || !pointerVao_ || !pointerVbo_) return;
 
     constexpr float kDefaultRayMeters = 2.5f;
-    bool hitPanel = ray.hover.u >= 0.0f && ray.hover.v >= 0.0f && ray.hover.rayDistance > 0.0f;
+    bool hitPanel = ray.hover.Inside();
     float length = hitPanel ? ray.hover.rayDistance : kDefaultRayMeters;
     float verts[6] = {
         ray.origin[0],
@@ -770,7 +759,7 @@ void OpenXRApp::DrawControllerRay(const ControllerRay& ray,
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_DEPTH_TEST);
-    glLineWidth(3.0f);
+    glLineWidth(1.5f);
     glDrawArrays(GL_LINES, 0, 2);
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -865,164 +854,88 @@ void OpenXRApp::RenderFrame(JNIEnv* env) {
         // Pull next video frame, if any.
         videoTex_.UpdateIfNeeded(env);
 
-        // Update panel state.
-        long long dur = durationMs_.load();
-        long long cur = currentMs_.load();
-        float progress = (dur > 0) ? float(double(cur) / double(dur)) : 0.0f;
-        panel_.SetIsPlaying(isPlaying_.load());
-        panel_.SetIsLoading(isLoading_.load());
-        panel_.SetProgress(progress);
-        panel_.SetTimes(cur, dur);
-
-        // Quest Touch controllers are the only control source. Head gaze is
-        // intentionally not used, so no fixed eye-centered cursor can activate UI.
-        ControllerRay controllerRays[2];
-        for (int hand = 0; hand < 2; ++hand) {
-            LocateControllerRay(hand, frameState.predictedDisplayTime, controllerRays[hand]);
+        // Derive a world-space head pose from the eye midpoint and inverse view rotation.
+        gl::Mat4 head = gl::MakeIdentity();
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) head.m[4*i+j] = viewMat[0].m[4*j+i];
         }
-
-        hover_ = {};
-        for (int hand = 1; hand >= 0; --hand) {
-            if (controllerRays[hand].hover.u >= 0.0f && controllerRays[hand].hover.v >= 0.0f) {
-                hover_ = controllerRays[hand].hover;
-                break;
-            }
+        const auto& left = views[0].pose.position;
+        const auto& right = views[1].pose.position;
+        head.m[12] = (left.x + right.x) * .5f;
+        head.m[13] = (left.y + right.y) * .5f;
+        head.m[14] = (left.z + right.z) * .5f;
+        if (placementPending_) {
+            panel_.Place(head);
+            placementPending_ = false;
         }
 
         const auto now = std::chrono::steady_clock::now();
-        bool inputStarted = false;
-        bool consumedForWake = false;
+        const float elapsed = std::clamp(std::chrono::duration<float>(now - lastFrame_).count(), 0.f, .05f);
+        lastFrame_ = now;
 
-        XrActionStateGetInfo buttonGi{ XR_TYPE_ACTION_STATE_GET_INFO };
-        buttonGi.subactionPath = subactionPaths_[1];
-
-        buttonGi.action = buttonAAction_;
-        XrActionStateBoolean buttonAState{ XR_TYPE_ACTION_STATE_BOOLEAN };
-        XrResult buttonAResult = xrGetActionStateBoolean(session_, &buttonGi, &buttonAState);
-        bool buttonAPressed = XR_SUCCEEDED(buttonAResult) && buttonAState.isActive && buttonAState.currentState;
-        bool buttonAJustPressed = buttonAPressed && !prevButtonA_;
-        prevButtonA_ = buttonAPressed;
-        inputStarted |= buttonAJustPressed;
-
-        buttonGi.action = buttonBAction_;
-        XrActionStateBoolean buttonBState{ XR_TYPE_ACTION_STATE_BOOLEAN };
-        XrResult buttonBResult = xrGetActionStateBoolean(session_, &buttonGi, &buttonBState);
-        bool buttonBPressed = XR_SUCCEEDED(buttonBResult) && buttonBState.isActive && buttonBState.currentState;
-        bool buttonBJustPressed = buttonBPressed && !prevButtonB_;
-        prevButtonB_ = buttonBPressed;
-        inputStarted |= buttonBJustPressed;
-
-        bool triggerJustPressed[2] = { false, false };
-        bool thumbstickClickJustPressed[2] = { false, false };
-        float thumbstickXValue[2] = { 0.0f, 0.0f };
-        bool thumbstickXHeld[2] = { false, false };
-        int thumbstickYJustDir[2] = { 0, 0 };
-        bool continuousInputActive = false;
-
-        for (int hand = 0; hand < 2; ++hand) {
-            XrActionStateGetInfo gi{ XR_TYPE_ACTION_STATE_GET_INFO };
-            gi.subactionPath = subactionPaths_[hand];
-
-            gi.action = triggerAction_;
-            XrActionStateFloat trigState{ XR_TYPE_ACTION_STATE_FLOAT };
-            XrResult triggerResult = xrGetActionStateFloat(session_, &gi, &trigState);
-            bool pressed = XR_SUCCEEDED(triggerResult) && trigState.isActive && trigState.currentState > 0.5f;
-            triggerJustPressed[hand] = pressed && !prevTrigger_[hand];
-            prevTrigger_[hand] = pressed;
-            inputStarted |= triggerJustPressed[hand];
-
-            gi.action = thumbstickClickAction_;
-            XrActionStateBoolean thumbClickState{ XR_TYPE_ACTION_STATE_BOOLEAN };
-            XrResult thumbClickResult = xrGetActionStateBoolean(session_, &gi, &thumbClickState);
-            bool thumbClickPressed = XR_SUCCEEDED(thumbClickResult) &&
-                                     thumbClickState.isActive &&
-                                     thumbClickState.currentState;
-            thumbstickClickJustPressed[hand] = thumbClickPressed && !prevThumbstickClick_[hand];
-            prevThumbstickClick_[hand] = thumbClickPressed;
-            inputStarted |= thumbstickClickJustPressed[hand];
-
-            gi.action = thumbstickXAction_;
-            XrActionStateFloat thumbXState{ XR_TYPE_ACTION_STATE_FLOAT };
-            XrResult thumbXResult = xrGetActionStateFloat(session_, &gi, &thumbXState);
-            int thumbXDir = (XR_SUCCEEDED(thumbXResult) && thumbXState.isActive)
-                                ? AxisDirection(thumbXState.currentState)
-                                : 0;
-            thumbstickXValue[hand] = thumbXDir != 0 ? thumbXState.currentState : 0.0f;
-            thumbstickXHeld[hand] = thumbXDir != 0;
-            bool thumbXJustStarted = thumbXDir != 0 && thumbXDir != prevThumbstickXDir_[hand];
-            prevThumbstickXDir_[hand] = thumbXDir;
-            inputStarted |= thumbXJustStarted;
-            continuousInputActive |= thumbstickXHeld[hand];
-
-            gi.action = thumbstickYAction_;
-            XrActionStateFloat thumbYState{ XR_TYPE_ACTION_STATE_FLOAT };
-            XrResult thumbYResult = xrGetActionStateFloat(session_, &gi, &thumbYState);
-            int thumbYDir = (XR_SUCCEEDED(thumbYResult) && thumbYState.isActive)
-                                ? AxisDirection(thumbYState.currentState)
-                                : 0;
-            thumbstickYJustDir[hand] =
-                (thumbYDir != 0 && thumbYDir != prevThumbstickYDir_[hand]) ? thumbYDir : 0;
-            prevThumbstickYDir_[hand] = thumbYDir;
-            inputStarted |= thumbstickYJustDir[hand] != 0;
-        }
-
-        double seekElapsedSeconds =
-            std::chrono::duration<double>(now - lastThumbstickSeekTime_).count();
-        lastThumbstickSeekTime_ = now;
-
-        if (inputStarted) {
-            panelLastInteractionTime_ = now;
-            if (!panelVisible_) {
-                panelVisible_ = true;
-                consumedForWake = true;
-            }
-        }
-        if (panelVisible_ && continuousInputActive) {
-            panelLastInteractionTime_ = now;
-        }
-
-        if (panelVisible_ && !inputStarted && now - panelLastInteractionTime_ >= kPanelAutoHideDelay) {
-            panelVisible_ = false;
-            hover_ = {};
-        }
-
-        if (panelVisible_ && !consumedForWake) {
-            if (buttonAJustPressed) {
-                DispatchPlayPause(env);
-            }
-            if (buttonBJustPressed) {
-                DispatchExit(env);
-            }
-
+        auto axis = [&](XrAction action, int hand) {
+            XrActionStateGetInfo info{ XR_TYPE_ACTION_STATE_GET_INFO };
+            info.action = action;
+            info.subactionPath = subactionPaths_[hand];
+            XrActionStateFloat state{ XR_TYPE_ACTION_STATE_FLOAT };
+            return XR_SUCCEEDED(xrGetActionStateFloat(session_, &info, &state)) && state.isActive
+                ? state.currentState : 0.f;
+        };
+        auto button = [&](XrAction action, int hand) {
+            XrActionStateGetInfo info{ XR_TYPE_ACTION_STATE_GET_INFO };
+            info.action = action;
+            info.subactionPath = subactionPaths_[hand];
+            XrActionStateBoolean state{ XR_TYPE_ACTION_STATE_BOOLEAN };
+            return XR_SUCCEEDED(xrGetActionStateBoolean(session_, &info, &state))
+                && state.isActive && state.currentState;
+        };
+        // Bits 0..1 triggers, 2..3 stick clicks, 4 A, 5 B, 6 input focus.
+        const bool focused = sessionState_ == XR_SESSION_STATE_FOCUSED && resumed_.load();
+        int buttons = focused ? 64 : 0;
+        ControllerRay rays[2];
+        float stickX[2] = {}, stickY[2] = {};
+        if (focused) {
+            if (button(buttonAAction_, 1)) buttons |= 16;
+            if (button(buttonBAction_, 1)) buttons |= 32;
             for (int hand = 0; hand < 2; ++hand) {
-                if (thumbstickClickJustPressed[hand]) {
-                    DispatchPlayPause(env);
-                }
-                if (thumbstickXHeld[hand] && seekElapsedSeconds > 0.0) {
-                    long long deltaMs = static_cast<long long>(
-                        double(thumbstickXValue[hand]) *
-                        kThumbstickSeekSpeedMsPerSecond *
-                        seekElapsedSeconds);
-                    if (deltaMs != 0) {
-                        DispatchSeekRelative(env, deltaMs);
-                    }
-                }
-                if (thumbstickYJustDir[hand] < 0) {
-                    panelVisible_ = false;
-                    hover_ = {};
-                }
-
-                const auto& handHover = controllerRays[hand].hover;
-                if (triggerJustPressed[hand] && handHover.region != ControlPanel::Region_None) {
-                    switch (handHover.region) {
-                        case ControlPanel::Region_Minus15:    DispatchSeekRelative(env, -15000); break;
-                        case ControlPanel::Region_Plus15:     DispatchSeekRelative(env,  15000); break;
-                        case ControlPanel::Region_PlayPause:  DispatchPlayPause(env); break;
-                        case ControlPanel::Region_Scrubber:   DispatchSeekFraction(env, handHover.scrubFraction); break;
-                        default: break;
-                    }
-                }
+                LocateControllerRay(hand, frameState.predictedDisplayTime, rays[hand]);
+                triggerHeld_[hand] = axis(triggerAction_, hand) > (triggerHeld_[hand] ? .35f : .60f);
+                if (triggerHeld_[hand]) buttons |= 1 << hand;
+                if (button(thumbstickClickAction_, hand)) buttons |= 4 << hand;
+                stickX[hand] = axis(thumbstickXAction_, hand);
+                stickY[hand] = axis(thumbstickYAction_, hand);
             }
+        }
+
+        // The callback updates the two bound textures only when their content changes.
+        glActiveTexture(GL_TEXTURE0);
+        int flags = env->CallIntMethod(activityGlobal_, midVrFrame_,
+            jint(panel_.PanelTexture()), jint(panel_.HudTexture()), jint(buttons),
+            stickX[0], stickY[0], rays[0].hover.u, rays[0].hover.v,
+            stickX[1], stickY[1], rays[1].hover.u, rays[1].hover.v);
+        if (env->ExceptionCheck()) {
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+            flags = 0;
+        }
+        const int activeHand = flags & 1;
+        const bool showPanel = flags & 2;
+        const bool showHud = flags & 4;
+        const bool highlight = flags & 32;
+        auto& pointer = rays[activeHand];
+        if (flags & 8) {
+            panel_.Place(head);
+            if (pointer.valid) pointer.hover = panel_.HitTestRay(pointer.origin, pointer.direction);
+        }
+        if ((flags & 16) && focused) {
+            XrHapticActionInfo info{ XR_TYPE_HAPTIC_ACTION_INFO };
+            info.action = hapticAction_;
+            info.subactionPath = subactionPaths_[activeHand];
+            XrHapticVibration pulse{ XR_TYPE_HAPTIC_VIBRATION };
+            pulse.duration = 22000000; // 22 ms
+            pulse.frequency = XR_FREQUENCY_UNSPECIFIED;
+            pulse.amplitude = .22f;
+            xrApplyHapticFeedback(session_, &info, reinterpret_cast<XrHapticBaseHeader*>(&pulse));
         }
 
         // Acquire swapchain image.
@@ -1070,13 +983,11 @@ void OpenXRApp::RenderFrame(JNIEnv* env) {
 
             glDepthMask(GL_TRUE);
 
-            if (panelVisible_) {
-                panel_.Draw(panelProgram_, viewMat[0], viewMat[1], projMat[0], projMat[1], hover_);
-
-                const float leftColor[4] = { 0.25f, 0.70f, 1.0f, 0.88f };
-                const float rightColor[4] = { 1.0f, 0.88f, 0.30f, 0.88f };
-                DrawControllerRay(controllerRays[0], viewMat[0], viewMat[1], projMat[0], projMat[1], leftColor);
-                DrawControllerRay(controllerRays[1], viewMat[0], viewMat[1], projMat[0], projMat[1], rightColor);
+            panel_.Draw(panelProgram_, viewMat, projMat, head, pointer.hover, highlight,
+                        showPanel, showHud, elapsed);
+            if (showPanel && pointer.valid) {
+                const float color[4] = { .94f, .97f, 1.f, pointer.hover.Inside() ? .68f : .24f };
+                DrawControllerRay(pointer, viewMat[0], viewMat[1], projMat[0], projMat[1], color);
             }
         }
 
@@ -1105,34 +1016,6 @@ void OpenXRApp::RenderFrame(JNIEnv* env) {
     endInfo.layerCount = uint32_t(layers.size());
     endInfo.layers = layers.empty() ? nullptr : layers.data();
     XR_TRY(xrEndFrame(session_, &endInfo));
-}
-
-void OpenXRApp::DispatchPlayPause(JNIEnv* env) {
-    if (callbackGlobal_ && midPlayPause_) {
-        env->CallVoidMethod(callbackGlobal_, midPlayPause_);
-        if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); }
-    }
-}
-
-void OpenXRApp::DispatchSeekRelative(JNIEnv* env, long long deltaMs) {
-    if (callbackGlobal_ && midSeekRel_) {
-        env->CallVoidMethod(callbackGlobal_, midSeekRel_, jlong(deltaMs));
-        if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); }
-    }
-}
-
-void OpenXRApp::DispatchSeekFraction(JNIEnv* env, float fraction) {
-    if (callbackGlobal_ && midSeekFrac_) {
-        env->CallVoidMethod(callbackGlobal_, midSeekFrac_, jfloat(fraction));
-        if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); }
-    }
-}
-
-void OpenXRApp::DispatchExit(JNIEnv* env) {
-    if (callbackGlobal_ && midExit_) {
-        env->CallVoidMethod(callbackGlobal_, midExit_);
-        if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); }
-    }
 }
 
 }  // namespace vrp

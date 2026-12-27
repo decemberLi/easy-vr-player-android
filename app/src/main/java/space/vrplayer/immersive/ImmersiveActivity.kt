@@ -6,12 +6,13 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.activity.ComponentActivity
+import androidx.annotation.Keep
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import space.vrplayer.MainActivity
@@ -26,7 +27,7 @@ import space.vrplayer.player.createVideoPlayer
  * the GL thread where native attaches the SurfaceTexture to the OES texture it
  * created.
  */
-class ImmersiveActivity : ComponentActivity(), NativeBridge.Callback {
+class ImmersiveActivity : ComponentActivity(), VrControls.Actions {
 
     private var player: PlayerSession? = null
     private var surfaceTexture: SurfaceTexture? = null
@@ -34,6 +35,9 @@ class ImmersiveActivity : ComponentActivity(), NativeBridge.Callback {
     private var listenerThread: HandlerThread? = null
     private var listenerHandler: Handler? = null
     private var nativeReady = false
+    private val controls = VrControls(this)
+    private lateinit var overlay: VrOverlay
+    @Volatile private var playback = Playback()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,8 +51,8 @@ class ImmersiveActivity : ComponentActivity(), NativeBridge.Callback {
             return
         }
 
+        overlay = VrOverlay(intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "VR Player")
         NativeBridge.create(this)
-        NativeBridge.setCallback(this)
         nativeReady = true
 
         // acquireVideoTextureId blocks until the native render thread finishes
@@ -86,19 +90,11 @@ class ImmersiveActivity : ComponentActivity(), NativeBridge.Callback {
                 videoSurface = surface
 
                 val exoPlayer = createVideoPlayer(Uri.parse(uriString)) ?: return@withContext finish()
-                val player = PlayerSession(exoPlayer).also { player = it }
-                player.setSurface(surface)
-                player.prepare()
-                player.play()
-
-                // Bridge ExoPlayer state into the native panel.
-                lifecycleScope.launch {
-                    combine(player.isPlaying, player.isLoading, player.currentMs, player.durationMs) { isPlaying, isLoading, current, duration ->
-                        State(isPlaying, isLoading, current, duration)
-                    }.collect { s ->
-                        NativeBridge.setPlaybackState(s.isPlaying, s.isLoading, s.currentMs, s.durationMs)
-                    }
-                }
+                val session = PlayerSession(exoPlayer) { playback = it }
+                player = session
+                session.setSurface(surface)
+                session.prepare()
+                session.play()
             }
         }
     }
@@ -137,38 +133,39 @@ class ImmersiveActivity : ComponentActivity(), NativeBridge.Callback {
         super.onDestroy()
     }
 
-    // -------------------------------------------------------------------------
-    // NativeBridge.Callback (called from the native render thread)
-
-    override fun onPlayPause() {
-        runOnUiThread { player?.togglePlay() }
-    }
-
-    override fun onSeekRelative(deltaMs: Long) {
-        runOnUiThread { player?.seekRelative(deltaMs) }
-    }
-
-    override fun onSeekFraction(fraction: Float) {
-        runOnUiThread {
-            val player = player ?: return@runOnUiThread
-            val duration = player.durationMs.value
-            if (duration > 0) {
-                val target = (fraction.coerceIn(0f, 1f) * duration).toLong()
-                player.seekTo(target)
-            }
+    // Called synchronously on the GL thread. Input and result bits match OpenXRApp::RenderFrame.
+    @Keep
+    private fun onVrFrame(
+        panelTexture: Int, hudTexture: Int, buttons: Int,
+        lx: Float, ly: Float, lu: Float, lv: Float,
+        rx: Float, ry: Float, ru: Float, rv: Float,
+    ): Int {
+        val now = SystemClock.elapsedRealtime()
+        val snapshot = playback
+        for (index in 0..1) {
+            val hand = controls.hands[index]
+            hand.horizontal = if (index == 0) lx else rx
+            hand.vertical = if (index == 0) ly else ry
+            hand.x = (if (index == 0) lu else ru) * PanelLayout.WIDTH
+            hand.y = (if (index == 0) lv else rv) * PanelLayout.HEIGHT
+            hand.trigger = buttons and (1 shl index) != 0
+            hand.click = buttons and (4 shl index) != 0
         }
+        controls.update(now, buttons and 64 != 0, buttons and 16 != 0, buttons and 32 != 0, snapshot)
+        overlay.update(now, controls, snapshot, panelTexture, hudTexture)
+        var flags = controls.active
+        if (controls.visible) flags = flags or 2
+        if (controls.hud != VrControls.Hud.NONE) flags = flags or 4
+        if (controls.recenter) flags = flags or 8
+        if (controls.pulse) flags = flags or 16
+        if (controls.hover != PanelLayout.Target.NONE) flags = flags or 32
+        return flags
     }
 
-    override fun onExit() {
-        runOnUiThread { finish() }
-    }
-
-    private data class State(
-        val isPlaying: Boolean,
-        val isLoading: Boolean,
-        val currentMs: Long,
-        val durationMs: Long,
-    )
+    override fun toggle() = runOnUiThread { player?.togglePlay() }
+    override fun seek(ms: Long) = runOnUiThread { player?.seekTo(ms) }
+    override fun volume(percent: Int) = runOnUiThread { player?.setVolume(percent) }
+    override fun exit() = runOnUiThread { finish() }
 
     companion object {
         private const val TAG = "ImmersiveActivity"

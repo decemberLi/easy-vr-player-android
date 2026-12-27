@@ -33,17 +33,7 @@ public:
     void Resume();
     void Pause();
 
-    /** Set/clear the playback callback (NativeBridge.Callback). */
-    void SetCallback(JNIEnv* env, jobject callback);
-
     void SetStereoMode(int mode) { stereoMode_.store(mode, std::memory_order_release); }
-    void SetPlaybackState(bool isPlaying, bool isLoading, long long currentMs, long long durationMs) {
-        isPlaying_.store(isPlaying);
-        isLoading_.store(isLoading);
-        currentMs_.store(currentMs);
-        durationMs_.store(durationMs);
-    }
-
     /** Block until GL has come up and the OES texture is created. */
     GLuint AcquireVideoTextureId();
 
@@ -66,10 +56,6 @@ private:
     void HandleEvents();
     void RenderFrame(JNIEnv* env);
 
-    void DispatchPlayPause(JNIEnv* env);
-    void DispatchSeekRelative(JNIEnv* env, long long deltaMs);
-    void DispatchSeekFraction(JNIEnv* env, float fraction);
-    void DispatchExit(JNIEnv* env);
     bool CreatePointerResources();
     void DestroyPointerResources();
 
@@ -89,11 +75,7 @@ private:
     JavaVM* jvm_ = nullptr;
     jobject appContextGlobal_ = nullptr;
     jobject activityGlobal_ = nullptr;
-    jobject callbackGlobal_ = nullptr;
-    jmethodID midPlayPause_ = nullptr;
-    jmethodID midSeekRel_ = nullptr;
-    jmethodID midSeekFrac_ = nullptr;
-    jmethodID midExit_ = nullptr;
+    jmethodID midVrFrame_ = nullptr;
 
     // Render-thread sync.
     std::thread renderThread_;
@@ -108,11 +90,6 @@ private:
 
     // Playback state mirror.
     std::atomic<int> stereoMode_{1};
-    std::atomic<bool> isPlaying_{false};
-    std::atomic<bool> isLoading_{false};
-    std::atomic<long long> currentMs_{0};
-    std::atomic<long long> durationMs_{0};
-
     // EGL
     EGLDisplay eglDisplay_ = EGL_NO_DISPLAY;
     EGLContext eglContext_ = EGL_NO_CONTEXT;
@@ -131,6 +108,7 @@ private:
     std::vector<XrSwapchainImageOpenGLESKHR> swapchainImages_;
     XrActionSet actionSet_ = XR_NULL_HANDLE;
     XrAction triggerAction_ = XR_NULL_HANDLE;
+    XrAction hapticAction_ = XR_NULL_HANDLE;
     XrAction aimPoseAction_ = XR_NULL_HANDLE;
     XrAction buttonAAction_ = XR_NULL_HANDLE;
     XrAction buttonBAction_ = XR_NULL_HANDLE;
@@ -152,17 +130,9 @@ private:
     VideoTexture videoTex_;
     MultiviewFramebuffer fbo_;
 
-    // UI hover/trigger latch
-    bool prevTrigger_[2] = { false, false };
-    bool prevButtonA_ = false;
-    bool prevButtonB_ = false;
-    bool prevThumbstickClick_[2] = { false, false };
-    int prevThumbstickXDir_[2] = { 0, 0 };
-    int prevThumbstickYDir_[2] = { 0, 0 };
-    bool panelVisible_ = true;
-    std::chrono::steady_clock::time_point panelLastInteractionTime_{};
-    std::chrono::steady_clock::time_point lastThumbstickSeekTime_{};
-    ControlPanel::HitResult hover_{};
+    bool triggerHeld_[2] = {};
+    bool placementPending_ = true;
+    std::chrono::steady_clock::time_point lastFrame_{};
 };
 
 }  // namespace vrp

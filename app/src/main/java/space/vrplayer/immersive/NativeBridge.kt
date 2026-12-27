@@ -2,7 +2,6 @@ package space.vrplayer.immersive
 
 import android.app.Activity
 import android.graphics.SurfaceTexture
-import android.view.Surface
 
 /**
  * JNI surface area for the C++ OpenXR renderer.
@@ -30,14 +29,6 @@ object NativeBridge {
         SbsLeftRight(1),
     }
 
-    /** Called by C++ when the user interacts with the in-VR control panel. */
-    interface Callback {
-        fun onPlayPause()
-        fun onSeekRelative(deltaMs: Long)
-        fun onSeekFraction(fraction: Float)
-        fun onExit()
-    }
-
     external fun create(activity: Activity)
     external fun destroy()
 
@@ -53,12 +44,6 @@ object NativeBridge {
     /** Mark a new frame ready; the render thread will updateTexImage on its next pass. */
     external fun postFrameAvailable()
 
-    /** Tell native code about the current playback state for the panel UI. */
-    external fun setPlaybackState(isPlaying: Boolean, isLoading: Boolean, currentMs: Long, durationMs: Long)
-
     /** Set stereo mode. See [StereoMode]. */
     external fun setStereoMode(mode: Int)
-
-    /** Wire up the playback callback. Pass null to clear. */
-    external fun setCallback(callback: Callback?)
 }

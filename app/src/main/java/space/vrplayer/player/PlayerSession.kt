@@ -5,126 +5,71 @@ import android.view.Surface
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
+import space.vrplayer.immersive.Playback
 
-/**
- * ExoPlayer wrapper used by the immersive activity. Outputs into an OES-backed
- * Surface created by the native renderer.
- *
- * Mirrors iOS [VideoPlayer]: exposes play/pause/seek + currentTime/duration,
- * but without HLS multi-track UI surfacing for v0.
- */
-class PlayerSession(private val player: ExoPlayer) {
-
+/** Media3 stays on the main thread. Publish one consistent snapshot for both eyes. */
+internal class PlayerSession(
+    private val player: ExoPlayer,
+    private val publish: (Playback) -> Unit,
+) : Player.Listener {
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
 
-    private val _isPlaying = MutableStateFlow(false)
-    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
-
-    private val _isLoading = MutableStateFlow(true)
-    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
-    private val _currentMs = MutableStateFlow(0L)
-    val currentMs: StateFlow<Long> = _currentMs.asStateFlow()
-
-    private val _durationMs = MutableStateFlow(0L)
-    val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
-
-    private val _hasReachedEnd = MutableStateFlow(false)
-    val hasReachedEnd: StateFlow<Boolean> = _hasReachedEnd.asStateFlow()
-
     init {
-        player.addListener(InternalListener())
+        player.addListener(this)
         scope.launch {
             while (isActive) {
+                update()
                 delay(100)
-                if (player.playbackState == Player.STATE_READY) {
-                    _currentMs.value = player.currentPosition
-                    val d = player.duration
-                    _durationMs.value = if (d > 0) d else 0L
-                }
             }
         }
     }
 
-    fun prepare() {
-        player.prepare()
+    private fun update() {
+        val duration = player.duration.coerceAtLeast(0L)
+        val state = player.playbackState
+        publish(Playback(
+            playing = player.playWhenReady && state != Player.STATE_ENDED,
+            loading = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE,
+            position = player.currentPosition.coerceAtLeast(0L),
+            duration = duration,
+            buffered = player.bufferedPosition.coerceAtLeast(0L),
+            seekable = duration > 0 && player.isCurrentMediaItemSeekable,
+        ))
     }
 
-    fun play() {
-        Log.i(TAG, "play")
-        if (_hasReachedEnd.value) {
-            player.seekTo(0)
-            _hasReachedEnd.value = false
-        }
-        player.playWhenReady = true
-    }
-
-    fun pause() {
-        Log.i(TAG, "pause")
-        player.playWhenReady = false
-    }
+    fun prepare() = player.prepare()
+    fun play() = player.play()
+    fun pause() = player.pause()
 
     fun togglePlay() {
-        if (player.isPlaying) pause() else play()
+        when {
+            player.playbackState == Player.STATE_ENDED -> { player.seekTo(0); play() }
+            player.playWhenReady -> pause()
+            else -> play()
+        }
     }
 
     fun seekTo(ms: Long) {
-        val target = ms.coerceIn(0L, (player.duration.takeIf { it > 0 } ?: ms))
-        Log.i(TAG, "seekTo $target")
+        if (!player.isCurrentMediaItemSeekable || player.duration <= 0) return
+        val target = ms.coerceIn(0L, player.duration)
+        Log.i("PlayerSession", "seekTo $target")
         player.seekTo(target)
-        _currentMs.value = target
-        _hasReachedEnd.value = false
     }
 
-    fun seekRelative(deltaMs: Long) {
-        seekTo(player.currentPosition + deltaMs)
-    }
-
-    fun setSurface(surface: Surface?) {
-        Log.i(TAG, "setSurface ${surface != null}")
-        player.setVideoSurface(surface)
-    }
+    fun setVolume(percent: Int) { player.volume = percent.coerceIn(0, 100) / 100f }
+    fun setSurface(surface: Surface?) = player.setVideoSurface(surface)
 
     fun release() {
-        Log.i(TAG, "release")
+        scope.cancel()
+        player.removeListener(this)
         player.setVideoSurface(null)
         player.release()
-        scope.cancel()
     }
 
-    private inner class InternalListener : Player.Listener {
-        override fun onIsPlayingChanged(playing: Boolean) {
-            _isPlaying.value = playing
-        }
+    override fun onEvents(player: Player, events: Player.Events) = update()
 
-        override fun onPlaybackStateChanged(state: Int) {
-            _isLoading.value = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
-            if (state == Player.STATE_ENDED) {
-                _hasReachedEnd.value = true
-                _isPlaying.value = false
-            }
-            if (state == Player.STATE_READY) {
-                val d = player.duration
-                if (d > 0) _durationMs.value = d
-            }
-        }
-
-        override fun onPlayerError(error: PlaybackException) {
-            Log.w(TAG, "player error", error)
-        }
-    }
-
-    companion object {
-        private const val TAG = "PlayerSession"
+    override fun onPlayerError(error: PlaybackException) {
+        Log.w("PlayerSession", "player error", error)
     }
 }
