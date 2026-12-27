@@ -47,6 +47,7 @@ private:
     GLuint texId_ = 0;
     bool attached_ = false;
     std::atomic<bool> frameAvailable_{false};
+    jfloatArray matrix_ = nullptr;
     jobject surfaceTextureGlobal_ = nullptr;
 
     // Cached method IDs.

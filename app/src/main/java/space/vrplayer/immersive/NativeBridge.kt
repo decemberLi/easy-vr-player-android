@@ -29,7 +29,8 @@ object NativeBridge {
         SbsLeftRight(1),
     }
 
-    external fun create(activity: Activity)
+    external fun create(activity: Activity, scale: Float, samples: Int, match: Boolean, stats: Boolean)
+    external fun setVideoFps(fps: Float)
     external fun destroy()
 
     external fun resume()

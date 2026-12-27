@@ -37,6 +37,12 @@ internal class VrOverlay(title: String) {
     }
 
     private val panel = Layer(WIDTH, HEIGHT)
+    private val timelineTop = 240
+    private val timeline = Layer(WIDTH, HEIGHT - timelineTop).apply {
+        canvas.translate(0f, -timelineTop.toFloat())
+    }
+    private val stats by lazy(LazyThreadSafetyMode.NONE) { Layer(640, 240) }
+    private var lastStats = -1000L
     private val hud = Layer(512, 112)
     private val white = 0xfff4f8ff.toInt()
     private val faint = 0xffb6c4d5.toInt()
@@ -68,6 +74,26 @@ internal class VrOverlay(title: String) {
     )
     private data class HudState(val type: Hud, val value: Long, val offset: Long, val spin: Int)
 
+    fun updateStats(now: Long, lines: List<String>, texture: Int, hz: Float, fps: Float, gpu: Float) {
+        if (now - lastStats < 1000) return
+        lastStats = now
+        val layer = stats
+        layer.bitmap.eraseColor(Color.TRANSPARENT)
+        with(layer.canvas) {
+            drawRoundRect(0f, 0f, 640f, 240f, 22f, 22f, fill(0xda0c1625.toInt()))
+            lines.forEachIndexed { i, line ->
+                text.textSize = 30f
+                val label = TextUtils.ellipsize(line, text, 590f, TextUtils.TruncateAt.END)
+                write(label.toString(), 24f, 33f + i * 43f, 30f, white, Paint.Align.LEFT)
+            }
+            fun value(n: Float) = if (n > 0) "%.1f".format(java.util.Locale.US, n) else "—"
+            val timing = "${value(hz)} Hz   XR ${value(fps)} fps   GPU ${value(gpu)} ms"
+            write(timing, 24f, 206f, 30f, blue, Paint.Align.LEFT)
+            if (space.vrplayer.BuildConfig.DEBUG) android.util.Log.d("VideoMetrics", "${lines.last()}   $timing")
+        }
+        layer.upload(texture)
+    }
+
     fun update(now: Long, ui: VrControls, playback: Playback, panelTexture: Int, hudTexture: Int) {
         if (ui.visible && (now - lastPaint >= 33 || lastPanel?.hover != ui.hover)) {
             lastPaint = now
@@ -77,11 +103,26 @@ internal class VrOverlay(title: String) {
                 ui.hover, ui.preview,
                 if (ui.preview >= 0) ui.delta else 0, ui.volume,
             )
-            if (state != lastPanel) {
+            val old = lastPanel
+            if (old == null || old.playing != state.playing || old.seekable != state.seekable ||
+                old.volume != state.volume || old.hover != state.hover || old.duration != state.duration) {
                 panel.bitmap.eraseColor(Color.TRANSPARENT)
                 panel.canvas.drawPanel(state)
                 panel.upload(panelTexture)
                 lastPanel = state
+            } else if (state != old) {
+                // Keep the top controls resident. Ignore subpixel motion until the time label changes.
+                val pixelMs = (state.duration / (TRACK_END - EDGE)).toLong().coerceAtLeast(1)
+                if (state.position / 1000 != old.position / 1000 ||
+                    state.position / pixelMs != old.position / pixelMs ||
+                    state.buffered / pixelMs != old.buffered / pixelMs ||
+                    state.preview != old.preview || state.delta / 1000 != old.delta / 1000) {
+                    timeline.bitmap.eraseColor(Color.TRANSPARENT)
+                    timeline.canvas.drawPanel(state, timelineOnly = true)
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, panelTexture)
+                    GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, timelineTop, timeline.bitmap)
+                    lastPanel = state
+                }
             }
         }
         if (ui.hud != Hud.NONE) {
@@ -118,30 +159,13 @@ internal class VrOverlay(title: String) {
         drawText(value, x, y - (text.ascent() + text.descent()) / 2, text)
     }
 
-    private fun Canvas.drawPanel(s: PanelState) {
+    private fun Canvas.drawPanel(s: PanelState, timelineOnly: Boolean = false) {
         val preview = s.preview
         val w = WIDTH.toFloat()
         val h = HEIGHT.toFloat()
         drawRoundRect(2f, 2f, w - 2, h - 2, 50f, 50f, fill(white).apply { shader = background })
         drawRoundRect(2f, 2f, w - 2, h - 2, 50f, 50f, stroke(0x40ffffff, 2f))
-        if (s.hover == Target.BACK) drawCircle(EDGE, TOP, 37f, fill(highlight))
-        drawLine(EDGE + 7, TOP - 16, EDGE - 9, TOP, stroke(white, 5f))
-        drawLine(EDGE - 9, TOP, EDGE + 7, TOP + 16, paint)
-        write(label, 111f, TOP, 35f, white, Paint.Align.LEFT)
-        if (s.hover == Target.HIDE) drawCircle(TRACK_END, TOP, 37f, fill(highlight))
-        drawLine(TRACK_END - 16, TOP - 7, TRACK_END, TOP + 9, stroke(white, 5f))
-        drawLine(TRACK_END, TOP + 9, TRACK_END + 16, TOP - 7, paint)
-        if (s.hover == Target.MUTE) drawCircle(MUTE, TOP, 36f, fill(highlight))
-        speaker(MUTE, TOP, s.volume)
-        volumeTrack(VOLUME_START, VOLUME_END, TOP, s.volume, s.hover == Target.VOLUME)
-        write("${s.volume}%", 1116f, TOP, 29f, faint)
-
-        skip(CENTER - SKIP, -1, s.hover == Target.PREVIOUS, s.seekable)
-        skip(CENTER + SKIP, 1, s.hover == Target.NEXT, s.seekable)
-        val selected = s.hover == Target.TOGGLE
-        drawCircle(CENTER, TRANSPORT, if (selected) 78f else 71f, fill(0x2280dbff))
-        drawCircle(CENTER, TRANSPORT, if (selected) 69f else 62f, fill(if (selected) white else blue))
-        transport(CENTER, TRANSPORT, s.playing, ink)
+        if (!timelineOnly) drawControls(s)
 
         val hours = s.duration >= 3600000
         write(clock(s.position, hours), EDGE, 261f, 34f, white, Paint.Align.LEFT)
@@ -166,6 +190,27 @@ internal class VrOverlay(title: String) {
                 drawCircle(target, TRACK_Y, 17f, stroke(blue, 5f))
             }
         }
+    }
+
+    private fun Canvas.drawControls(s: PanelState) {
+        if (s.hover == Target.BACK) drawCircle(EDGE, TOP, 37f, fill(highlight))
+        drawLine(EDGE + 7, TOP - 16, EDGE - 9, TOP, stroke(white, 5f))
+        drawLine(EDGE - 9, TOP, EDGE + 7, TOP + 16, paint)
+        write(label, 111f, TOP, 35f, white, Paint.Align.LEFT)
+        if (s.hover == Target.HIDE) drawCircle(TRACK_END, TOP, 37f, fill(highlight))
+        drawLine(TRACK_END - 16, TOP - 7, TRACK_END, TOP + 9, stroke(white, 5f))
+        drawLine(TRACK_END, TOP + 9, TRACK_END + 16, TOP - 7, paint)
+        if (s.hover == Target.MUTE) drawCircle(MUTE, TOP, 36f, fill(highlight))
+        speaker(MUTE, TOP, s.volume)
+        volumeTrack(VOLUME_START, VOLUME_END, TOP, s.volume, s.hover == Target.VOLUME)
+        write("${s.volume}%", 1116f, TOP, 29f, faint)
+
+        skip(CENTER - SKIP, -1, s.hover == Target.PREVIOUS, s.seekable)
+        skip(CENTER + SKIP, 1, s.hover == Target.NEXT, s.seekable)
+        val selected = s.hover == Target.TOGGLE
+        drawCircle(CENTER, TRANSPORT, if (selected) 78f else 71f, fill(0x2280dbff))
+        drawCircle(CENTER, TRANSPORT, if (selected) 69f else 62f, fill(if (selected) white else blue))
+        transport(CENTER, TRANSPORT, s.playing, ink)
     }
 
     private fun Canvas.skip(x: Float, direction: Int, hover: Boolean, enabled: Boolean) {

@@ -8,6 +8,7 @@ import space.vrplayer.emby.ServerPlayback
 import space.vrplayer.emby.EmbyStore
 import space.vrplayer.immersive.ImmersiveActivity
 import space.vrplayer.player.EXTRA_EMBY
+import space.vrplayer.player.EXTRA_ORIGINAL_115
 import space.vrplayer.player.PlayerActivity
 
 object PlayerLauncher {
@@ -23,6 +24,7 @@ object PlayerLauncher {
         title: String? = null,
         mode: PlaybackMode = PlaybackMode.Vr,
         emby: ServerPlayback? = null,
+        original115: Boolean = false,
     ) {
         Log.i(TAG, "launch mode=$mode")
         val target = if (mode == PlaybackMode.Normal) PlayerActivity::class.java else ImmersiveActivity::class.java
@@ -32,6 +34,7 @@ object PlayerLauncher {
                 addCategory("com.oculus.intent.category.VR")
             }
             putExtra(EXTRA_EMBY, emby != null)
+            putExtra(EXTRA_ORIGINAL_115, original115)
             putExtra(
                 if (mode == PlaybackMode.Normal) PlayerActivity.EXTRA_VIDEO_URI else ImmersiveActivity.EXTRA_VIDEO_URI,
                 uri.toString(),

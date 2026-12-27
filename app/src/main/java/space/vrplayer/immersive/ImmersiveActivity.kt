@@ -16,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import space.vrplayer.MainActivity
+import space.vrplayer.player.PlaybackSettings
+import space.vrplayer.player.VideoMetrics
 import space.vrplayer.player.PlayerSession
 import space.vrplayer.player.createVideoPlayer
 
@@ -35,6 +37,7 @@ class ImmersiveActivity : ComponentActivity(), VrControls.Actions {
     private var listenerThread: HandlerThread? = null
     private var listenerHandler: Handler? = null
     private var nativeReady = false
+    private var startPending = false
     private val controls = VrControls(this)
     private lateinit var overlay: VrOverlay
     @Volatile private var playback = Playback()
@@ -52,7 +55,10 @@ class ImmersiveActivity : ComponentActivity(), VrControls.Actions {
         }
 
         overlay = VrOverlay(intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "VR Player")
-        NativeBridge.create(this)
+        val settings = PlaybackSettings(this)
+        val preset = settings.preset
+        val stats = settings.stats
+        NativeBridge.create(this, preset.scale, preset.samples, settings.matchRate, stats)
         nativeReady = true
 
         // acquireVideoTextureId blocks until the native render thread finishes
@@ -89,12 +95,15 @@ class ImmersiveActivity : ComponentActivity(), VrControls.Actions {
                 val surface = Surface(st)
                 videoSurface = surface
 
-                val exoPlayer = createVideoPlayer(Uri.parse(uriString)) ?: return@withContext finish()
-                val session = PlayerSession(exoPlayer) { playback = it }
+                val metrics = VideoMetrics { if (nativeReady) NativeBridge.setVideoFps(it) }
+                val exoPlayer = createVideoPlayer(Uri.parse(uriString), metrics) ?: return@withContext finish()
+                val session = PlayerSession(exoPlayer, metrics.takeIf { stats }, settings.fastSeek) { playback = it }
                 player = session
                 session.setSurface(surface)
                 session.prepare()
-                session.play()
+                // OpenXR may finish creating the surface after Android has paused the activity.
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) session.play()
+                else startPending = true
             }
         }
     }
@@ -103,6 +112,10 @@ class ImmersiveActivity : ComponentActivity(), VrControls.Actions {
         super.onResume()
         Log.i(TAG, "onResume")
         if (nativeReady) NativeBridge.resume()
+        if (startPending) {
+            startPending = false
+            player?.play()
+        }
     }
 
     override fun onPause() {
@@ -114,7 +127,6 @@ class ImmersiveActivity : ComponentActivity(), VrControls.Actions {
 
     override fun onDestroy() {
         Log.i(TAG, "onDestroy")
-        runCatching { player?.setSurface(null) }
         runCatching { player?.release() }
         player = null
         runCatching { videoSurface?.release() }
@@ -136,7 +148,8 @@ class ImmersiveActivity : ComponentActivity(), VrControls.Actions {
     // Called synchronously on the GL thread. Input and result bits match OpenXRApp::RenderFrame.
     @Keep
     private fun onVrFrame(
-        panelTexture: Int, hudTexture: Int, buttons: Int,
+        panelTexture: Int, hudTexture: Int, statsTexture: Int, buttons: Int,
+        displayHz: Float, renderFps: Float, gpuMs: Float,
         lx: Float, ly: Float, lu: Float, lv: Float,
         rx: Float, ry: Float, ru: Float, rv: Float,
     ): Int {
@@ -154,6 +167,10 @@ class ImmersiveActivity : ComponentActivity(), VrControls.Actions {
         controls.update(now, buttons and 64 != 0, buttons and 16 != 0, buttons and 32 != 0, snapshot)
         overlay.update(now, controls, snapshot, panelTexture, hudTexture)
         var flags = controls.active
+        if (snapshot.stats.isNotEmpty()) {
+            overlay.updateStats(now, snapshot.stats, statsTexture, displayHz, renderFps, gpuMs)
+            flags = flags or 64
+        }
         if (controls.visible) flags = flags or 2
         if (controls.hud != VrControls.Hud.NONE) flags = flags or 4
         if (controls.recenter) flags = flags or 8
@@ -163,7 +180,7 @@ class ImmersiveActivity : ComponentActivity(), VrControls.Actions {
     }
 
     override fun toggle() = runOnUiThread { player?.togglePlay() }
-    override fun seek(ms: Long) = runOnUiThread { player?.seekTo(ms) }
+    override fun seek(ms: Long, skip: Boolean) = runOnUiThread { player?.seekTo(ms, skip) }
     override fun volume(percent: Int) = runOnUiThread { player?.setVolume(percent) }
     override fun exit() = runOnUiThread { finish() }
 

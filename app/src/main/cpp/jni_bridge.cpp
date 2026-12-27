@@ -7,10 +7,15 @@
 
 extern "C" {
 
-JNIEXPORT void JNICALL JNI_FN(create)(JNIEnv* env, jobject /*thiz*/, jobject activity) {
+JNIEXPORT void JNICALL JNI_FN(create)(JNIEnv* env, jobject /*thiz*/, jobject activity,
+        jfloat scale, jint samples, jboolean match, jboolean stats) {
     JavaVM* jvm = nullptr;
     env->GetJavaVM(&jvm);
-    vrp::OpenXRApp::Get().Create(env, jvm, activity);
+    vrp::OpenXRApp::Get().Create(env, jvm, activity, scale, samples, match, stats);
+}
+
+JNIEXPORT void JNICALL JNI_FN(setVideoFps)(JNIEnv*, jobject, jfloat fps) {
+    vrp::OpenXRApp::Get().SetVideoFps(fps);
 }
 
 JNIEXPORT void JNICALL JNI_FN(destroy)(JNIEnv* /*env*/, jobject /*thiz*/) {

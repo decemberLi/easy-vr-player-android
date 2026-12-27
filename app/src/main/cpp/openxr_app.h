@@ -12,6 +12,7 @@
 #include <openxr/openxr_platform.h>
 
 #include "control_panel.h"
+#include "frame_timing.h"
 #include "gl_helpers.h"
 #include "multiview_pipeline.h"
 #include "video_texture.h"
@@ -27,7 +28,9 @@ class OpenXRApp {
 public:
     static OpenXRApp& Get();
 
-    void Create(JNIEnv* env, JavaVM* jvm, jobject activity);
+    void Create(JNIEnv* env, JavaVM* jvm, jobject activity,
+                float scale, int samples, bool match, bool stats);
+    void SetVideoFps(float fps) { videoFps_ = fps; }
     void Destroy();
 
     void Resume();
@@ -90,6 +93,13 @@ private:
 
     // Playback state mirror.
     std::atomic<int> stereoMode_{1};
+    std::atomic<float> videoFps_{0};
+    FrameTiming timing_;
+    bool matchRate_ = false, showStats_ = false;
+    float scale_ = 1;
+    int samples_ = 1;
+    struct { GLint view, proj, model, tex, stereo, transform; } videoLoc_{};
+    struct { GLint view, proj, color; } pointerLoc_{};
     // EGL
     EGLDisplay eglDisplay_ = EGL_NO_DISPLAY;
     EGLContext eglContext_ = EGL_NO_CONTEXT;

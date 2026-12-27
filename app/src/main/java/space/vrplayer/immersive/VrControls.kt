@@ -45,13 +45,14 @@ internal data class Playback(
     val duration: Long = 0,
     val buffered: Long = 0,
     val seekable: Boolean = false,
+    val stats: List<String> = emptyList(),
 )
 
 /** One instance per immersive activity, driven exclusively by the render thread. */
 internal class VrControls(private val actions: Actions) {
     interface Actions {
         fun toggle()
-        fun seek(ms: Long)
+        fun seek(ms: Long, skip: Boolean)
         fun volume(percent: Int)
         fun exit()
     }
@@ -308,7 +309,7 @@ internal class VrControls(private val actions: Actions) {
         delta = target - baseline
         seekNoticeDelta = delta
         seekNoticeTarget = -1
-        actions.seek(target)
+        actions.seek(target, skip = gesture != Gesture.SCRUB)
         show(now, Hud.SEEK)
         preview = -1
     }

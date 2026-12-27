@@ -15,7 +15,7 @@ public:
         bool Inside() const { return u >= 0 && u <= 1 && v >= 0 && v <= 1; }
     };
 
-    void Create();
+    void Create(GLuint program);
     void Destroy();
     void Place(const gl::Mat4& head);
     HitResult HitTestRay(const float origin[3], const float direction[3]) const;
@@ -23,9 +23,11 @@ public:
     GLuint PanelTexture() const { return textures_[0]; }
     GLuint HudTexture() const { return textures_[1]; }
 
+    GLuint StatsTexture() const { return textures_[2]; }
+
     void Draw(GLuint program, const gl::Mat4 views[2], const gl::Mat4 projections[2],
               const gl::Mat4& head, const HitResult& hit, bool interactive,
-              bool showPanel, bool showHud, float elapsed);
+              bool showPanel, bool showHud, bool showStats, float elapsed);
 
 private:
     static constexpr float width_ = 1.42f;
@@ -34,7 +36,8 @@ private:
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLuint ebo_ = 0;
-    GLuint textures_[2] = {};
+    GLuint textures_[3] = {};
+    struct { GLint view, proj, texture, model, opacity, pointer; } loc_{};
     float opacity_ = 0;
     float hudOpacity_ = 0;
 };

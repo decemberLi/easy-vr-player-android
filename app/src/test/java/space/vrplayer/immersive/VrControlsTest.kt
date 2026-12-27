@@ -6,12 +6,13 @@ import org.junit.Test
 class VrControlsTest {
     private var toggles = 0
     private var exits = 0
+    private val skips = mutableListOf<Boolean>()
     private val seeks = mutableListOf<Long>()
     private val volumes = mutableListOf<Int>()
     private val ui = VrControls(object : VrControls.Actions {
         override fun toggle() { toggles++ }
         override fun exit() { exits++ }
-        override fun seek(ms: Long) { seeks += ms }
+        override fun seek(ms: Long, skip: Boolean) { seeks += ms; skips += skip }
         override fun volume(percent: Int) { volumes += percent }
     })
     private val right = ui.hands[1]
@@ -76,6 +77,7 @@ class VrControlsTest {
         frame(4200)
         frame(4300)
         assertEquals(listOf(movie.duration), seeks)
+        assertEquals(listOf(false), skips)
         assertEquals(0, toggles)
     }
 
@@ -172,5 +174,15 @@ class VrControlsTest {
         assertEquals(VrControls.Hud.LOADING, ui.hud)
         frame(4120)
         assertEquals(VrControls.Hud.NONE, ui.hud)
+    }
+
+    @Test fun skipButtonsAllowKeyframeSeek() {
+        right.x = PanelLayout.CENTER + PanelLayout.SKIP
+        right.y = PanelLayout.TRANSPORT
+        frame(0)
+        right.trigger = true
+        frame(100)
+        assertEquals(listOf(115000L), seeks)
+        assertEquals(listOf(true), skips)
     }
 }

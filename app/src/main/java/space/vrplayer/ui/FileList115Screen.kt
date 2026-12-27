@@ -47,7 +47,6 @@ import kotlinx.coroutines.launch
 import space.vrplayer.cloud115.DataManager115
 import space.vrplayer.cloud115.models.FileItem115
 import space.vrplayer.cloud115.models.VideoUrl115
-import space.vrplayer.proxy.LocalHttpProxy
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -170,10 +169,10 @@ fun FileList115Screen(
             onSelect = { picked ->
                 qualityChoices = null
                 val isHls = picked.url.contains(".m3u8", ignoreCase = true)
-                val playUri = if (picked.title == "原画" && !isHls) {
-                    Uri.parse(LocalHttpProxy.proxyUrl(picked.url))
-                } else Uri.parse(picked.url)
-                PlayerLauncher.launch(ctx, playUri, title = choices.file.fn, mode = choices.mode)
+                PlayerLauncher.launch(
+                    ctx, Uri.parse(picked.url), title = choices.file.fn, mode = choices.mode,
+                    original115 = picked.title == "原画" && !isHls,
+                )
             },
         )
     }

@@ -34,20 +34,17 @@ namespace vrp {
 
 namespace {
 
-constexpr float kEyeBufferScale = 1.25f;
-constexpr int kTargetMsaaSamples = 4;
-
-int ScaleSwapchainDimension(uint32_t recommended, uint32_t maxValue) {
-    int scaled = std::max(1, int(std::lround(float(recommended) * kEyeBufferScale)));
+int ScaleSwapchainDimension(uint32_t recommended, uint32_t maxValue, float scale) {
+    int scaled = std::max(1, int(std::lround(float(recommended) * scale)));
     if (maxValue > 0) scaled = std::min(scaled, int(maxValue));
     return scaled;
 }
 
-int ChooseFramebufferSamples() {
+int ChooseFramebufferSamples(int target) {
     GLint maxSamples = 1;
     glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
     if (maxSamples < 2) return 1;
-    return std::min(kTargetMsaaSamples, int(maxSamples));
+    return std::min(target, int(maxSamples));
 }
 
 bool InitializeLoader(JavaVM* jvm, jobject appContext) {
@@ -148,9 +145,15 @@ bool OpenXRApp::EnsureLoaderInitialized(JNIEnv* env, jobject activity) {
     return true;
 }
 
-void OpenXRApp::Create(JNIEnv* env, JavaVM* jvm, jobject activity) {
+void OpenXRApp::Create(JNIEnv* env, JavaVM* jvm, jobject activity,
+                       float scale, int samples, bool match, bool stats) {
     if (running_.load()) return;
     jvm_ = jvm;
+    scale_ = scale;
+    samples_ = samples;
+    matchRate_ = match;
+    showStats_ = stats;
+    videoFps_ = 0;
     sessionActive_ = false;
     textureReady_ = false;
     initFailed_ = false;
@@ -162,7 +165,7 @@ void OpenXRApp::Create(JNIEnv* env, JavaVM* jvm, jobject activity) {
     }
     activityGlobal_ = env->NewGlobalRef(activity);
     jclass activityClass = env->GetObjectClass(activity);
-    midVrFrame_ = env->GetMethodID(activityClass, "onVrFrame", "(IIIFFFFFFFF)I");
+    midVrFrame_ = env->GetMethodID(activityClass, "onVrFrame", "(IIIIFFFFFFFFFFF)I");
     env->DeleteLocalRef(activityClass);
     if (!activityGlobal_ || !midVrFrame_ || !CreateXrInstance()) {
         if (activityGlobal_) env->DeleteGlobalRef(activityGlobal_);
@@ -301,6 +304,8 @@ bool OpenXRApp::CreateXrInstance() {
         XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME,
         XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
     };
+    matchRate_ = matchRate_ && IsInstanceExtensionAvailable(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+    if (matchRate_) extensions.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
     if (IsInstanceExtensionAvailable(XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME)) {
         extensions.push_back(XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME);
         LOGI("enabled optional extension %s", XR_META_TOUCH_CONTROLLER_PLUS_EXTENSION_NAME);
@@ -451,9 +456,9 @@ bool OpenXRApp::InitGlResources() {
     // swapchain remains single-sample; MSAA is resolved into it by the FBO when
     // GL_OVR_multiview_multisampled_render_to_texture is available.
     swapchainWidth_  = ScaleSwapchainDimension(viewConfigs_[0].recommendedImageRectWidth,
-                                               viewConfigs_[0].maxImageRectWidth);
+                                               viewConfigs_[0].maxImageRectWidth, scale_);
     swapchainHeight_ = ScaleSwapchainDimension(viewConfigs_[0].recommendedImageRectHeight,
-                                               viewConfigs_[0].maxImageRectHeight);
+                                               viewConfigs_[0].maxImageRectHeight, scale_);
 
     XrSwapchainCreateInfo scci{ XR_TYPE_SWAPCHAIN_CREATE_INFO };
     scci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
@@ -473,7 +478,7 @@ bool OpenXRApp::InitGlResources() {
         swapchain_, imgCount, &imgCount,
         reinterpret_cast<XrSwapchainImageBaseHeader*>(swapchainImages_.data())));
     LOGI("swapchain %dx%d images=%u renderScale=%.2f",
-         swapchainWidth_, swapchainHeight_, imgCount, kEyeBufferScale);
+         swapchainWidth_, swapchainHeight_, imgCount, scale_);
 
     // Actions: trigger (float) + aim pose, on left/right hand.
     XrActionSetCreateInfo asci{ XR_TYPE_ACTION_SET_CREATE_INFO };
@@ -643,14 +648,29 @@ bool OpenXRApp::InitGlResources() {
     pointerProgram_ = gl::LinkProgram(shaders::kPointerVert, shaders::kPointerFrag);
     if (!videoProgram_ || !panelProgram_ || !pointerProgram_) return false;
 
+    videoLoc_ = {
+        glGetUniformLocation(videoProgram_, "u_view"),
+        glGetUniformLocation(videoProgram_, "u_proj"),
+        glGetUniformLocation(videoProgram_, "u_model"),
+        glGetUniformLocation(videoProgram_, "u_videoTex"),
+        glGetUniformLocation(videoProgram_, "u_stereoMode"),
+        glGetUniformLocation(videoProgram_, "u_texTransform"),
+    };
+    pointerLoc_ = {
+        glGetUniformLocation(pointerProgram_, "u_view"),
+        glGetUniformLocation(pointerProgram_, "u_proj"),
+        glGetUniformLocation(pointerProgram_, "u_color"),
+    };
+    timing_.Init(instance_, session_, matchRate_, showStats_);
+    glDisable(GL_DEPTH_TEST);
     mesh_.Create(2.0f, 180.0f, 180.0f);
-    panel_.Create();
+    panel_.Create(panelProgram_);
     if (!CreatePointerResources()) return false;
     placementPending_ = true;
     triggerHeld_[0] = triggerHeld_[1] = false;
     lastFrame_ = std::chrono::steady_clock::now();
     videoTex_.CreateTexture();
-    fbo_.Create(swapchainWidth_, swapchainHeight_, ChooseFramebufferSamples());
+    fbo_.Create(swapchainWidth_, swapchainHeight_, ChooseFramebufferSamples(samples_));
     textureReady_ = true;
 
     return true;
@@ -659,6 +679,7 @@ bool OpenXRApp::InitGlResources() {
 void OpenXRApp::DestroyGlResources() {
     JNIEnv* env = AttachThread(jvm_);
     if (env) videoTex_.ClearSurfaceTexture(env);
+    timing_.Destroy();
     fbo_.Destroy();
     videoTex_.Destroy();
     DestroyPointerResources();
@@ -737,20 +758,16 @@ void OpenXRApp::DrawControllerRay(const ControllerRay& ray,
 
     glUseProgram(pointerProgram_);
 
-    GLint locView = glGetUniformLocation(pointerProgram_, "u_view");
-    GLint locProj = glGetUniformLocation(pointerProgram_, "u_proj");
-    GLint locColor = glGetUniformLocation(pointerProgram_, "u_color");
-
     float views[32];
     std::memcpy(views,      view0.m, sizeof(view0.m));
     std::memcpy(views + 16, view1.m, sizeof(view1.m));
-    glUniformMatrix4fv(locView, 2, GL_FALSE, views);
+    glUniformMatrix4fv(pointerLoc_.view, 2, GL_FALSE, views);
 
     float projs[32];
     std::memcpy(projs,      proj0.m, sizeof(proj0.m));
     std::memcpy(projs + 16, proj1.m, sizeof(proj1.m));
-    glUniformMatrix4fv(locProj, 2, GL_FALSE, projs);
-    glUniform4fv(locColor, 1, color);
+    glUniformMatrix4fv(pointerLoc_.proj, 2, GL_FALSE, projs);
+    glUniform4fv(pointerLoc_.color, 1, color);
 
     glBindVertexArray(pointerVao_);
     glBindBuffer(GL_ARRAY_BUFFER, pointerVbo_);
@@ -758,10 +775,8 @@ void OpenXRApp::DrawControllerRay(const ControllerRay& ray,
 
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDisable(GL_DEPTH_TEST);
     glLineWidth(1.5f);
     glDrawArrays(GL_LINES, 0, 2);
-    glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -784,6 +799,7 @@ void OpenXRApp::HandleEvents() {
                     XrSessionBeginInfo bi{ XR_TYPE_SESSION_BEGIN_INFO };
                     bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
                     XR_TRY(xrBeginSession(session_, &bi));
+                    timing_.ResetWindow();
                     sessionActive_ = true;
                 } else if (e->state == XR_SESSION_STATE_STOPPING) {
                     XR_TRY(xrEndSession(session_));
@@ -814,7 +830,7 @@ void OpenXRApp::RenderFrame(JNIEnv* env) {
 
     XrCompositionLayerProjectionView projViews[2]{};
     XrCompositionLayerProjection projLayer{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
-    std::vector<XrCompositionLayerBaseHeader*> layers;
+    const XrCompositionLayerBaseHeader* layer = nullptr;
 
     if (frameState.shouldRender) {
         // Sync actions.
@@ -907,10 +923,12 @@ void OpenXRApp::RenderFrame(JNIEnv* env) {
             }
         }
 
-        // The callback updates the two bound textures only when their content changes.
+        if (focused) timing_.Tick(videoFps_.load(), frameState.predictedDisplayPeriod);
+        else timing_.ResetWindow();
         glActiveTexture(GL_TEXTURE0);
         int flags = env->CallIntMethod(activityGlobal_, midVrFrame_,
-            jint(panel_.PanelTexture()), jint(panel_.HudTexture()), jint(buttons),
+            jint(panel_.PanelTexture()), jint(panel_.HudTexture()), jint(panel_.StatsTexture()), jint(buttons),
+            timing_.displayHz, timing_.renderFps, timing_.gpuMs,
             stickX[0], stickY[0], rays[0].hover.u, rays[0].hover.v,
             stickX[1], stickY[1], rays[1].hover.u, rays[1].hover.v);
         if (env->ExceptionCheck()) {
@@ -950,45 +968,38 @@ void OpenXRApp::RenderFrame(JNIEnv* env) {
         if (!fbo_.Bind(colorTex)) {
             LOGW("FBO bind failed");
         } else {
+            timing_.BeginGpu();
             glClearColor(0.f, 0.f, 0.f, 1.f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            glClear(GL_COLOR_BUFFER_BIT);
 
             // Video sphere — sampled OES texture, no depth write so it's a backdrop.
-            glDepthMask(GL_FALSE);
             glDisable(GL_CULL_FACE);
             glUseProgram(videoProgram_);
-            GLint locView  = glGetUniformLocation(videoProgram_, "u_view");
-            GLint locProj  = glGetUniformLocation(videoProgram_, "u_proj");
-            GLint locModel = glGetUniformLocation(videoProgram_, "u_model");
-            GLint locTex   = glGetUniformLocation(videoProgram_, "u_videoTex");
-            GLint locStereo= glGetUniformLocation(videoProgram_, "u_stereoMode");
-            GLint locTexTransform = glGetUniformLocation(videoProgram_, "u_texTransform");
             float matsView[32], matsProj[32];
             std::memcpy(matsView,      viewMat[0].m, sizeof(viewMat[0].m));
             std::memcpy(matsView + 16, viewMat[1].m, sizeof(viewMat[1].m));
             std::memcpy(matsProj,      projMat[0].m, sizeof(projMat[0].m));
             std::memcpy(matsProj + 16, projMat[1].m, sizeof(projMat[1].m));
-            glUniformMatrix4fv(locView, 2, GL_FALSE, matsView);
-            glUniformMatrix4fv(locProj, 2, GL_FALSE, matsProj);
+            glUniformMatrix4fv(videoLoc_.view, 2, GL_FALSE, matsView);
+            glUniformMatrix4fv(videoLoc_.proj, 2, GL_FALSE, matsProj);
             gl::Mat4 model = mesh_.ModelTransform();
-            glUniformMatrix4fv(locModel, 1, GL_FALSE, model.m);
-            glUniform1i(locStereo, stereoMode_.load());
-            glUniformMatrix4fv(locTexTransform, 1, GL_FALSE, videoTex_.TransformMatrix());
+            glUniformMatrix4fv(videoLoc_.model, 1, GL_FALSE, model.m);
+            glUniform1i(videoLoc_.stereo, stereoMode_.load());
+            glUniformMatrix4fv(videoLoc_.transform, 1, GL_FALSE, videoTex_.TransformMatrix());
 
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_EXTERNAL_OES, videoTex_.TextureId());
-            glUniform1i(locTex, 0);
+            glUniform1i(videoLoc_.tex, 0);
 
             mesh_.Draw();
 
-            glDepthMask(GL_TRUE);
-
             panel_.Draw(panelProgram_, viewMat, projMat, head, pointer.hover, highlight,
-                        showPanel, showHud, elapsed);
+                        showPanel, showHud, showStats_ && (flags & 64), elapsed);
             if (showPanel && pointer.valid) {
                 const float color[4] = { .94f, .97f, 1.f, pointer.hover.Inside() ? .68f : .24f };
                 DrawControllerRay(pointer, viewMat[0], viewMat[1], projMat[0], projMat[1], color);
             }
+            timing_.EndGpu();
         }
 
         XrSwapchainImageReleaseInfo rli{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
@@ -1007,14 +1018,14 @@ void OpenXRApp::RenderFrame(JNIEnv* env) {
         projLayer.space = localSpace_;
         projLayer.viewCount = 2;
         projLayer.views = projViews;
-        layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&projLayer));
+        layer = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projLayer);
     }
 
     XrFrameEndInfo endInfo{ XR_TYPE_FRAME_END_INFO };
     endInfo.displayTime = frameState.predictedDisplayTime;
     endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    endInfo.layerCount = uint32_t(layers.size());
-    endInfo.layers = layers.empty() ? nullptr : layers.data();
+    endInfo.layerCount = layer ? 1 : 0;
+    endInfo.layers = layer ? &layer : nullptr;
     XR_TRY(xrEndFrame(session_, &endInfo));
 }
 

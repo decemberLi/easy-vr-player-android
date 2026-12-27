@@ -2,14 +2,14 @@
 
 Meta Quest 3 原生 VR 播放器。支持本地视频（SAF 选择器）、Emby 媒体库（原画直放、进度同步与断点续播）、Drivemby 网盘文件浏览、115 网盘（App 内 WebView 登录 + 网页会话凭据 + HLS 多清晰度 + 可用时原画下载直链边下边播）、普通手机播放、VR180 半球 SBS 立体投影，沉浸空间内含播放/暂停 / ±15s / 进度条控制面板。
 
-> 本项目的 iOS / visionOS 版本见：[decemberLi/pan_player](https://github.com/decemberLi/pan_player)（SwiftUI + RealityKit + KSPlayer）。两个仓库共用本地代理语义和 VR180 网格算法，可互为参考实现。
+> 本项目的 iOS / visionOS 版本见：[decemberLi/pan_player](https://github.com/decemberLi/pan_player)（SwiftUI + RealityKit + KSPlayer）。两个仓库都使用分段读取和 VR180 网格算法，可互为参考实现。
 
 ## 平台与依赖
 
 - 设备：Meta Quest 3 / Quest 3S / Quest Pro（Horizon OS）
 - Android `compileSdk = 35`，`minSdk = 29`，`targetSdk = 34`，仅 `arm64-v8a`
 - Android Studio Ladybug (2024.2.1) 或更新；NDK r26.3+，CMake 3.22+
-- OpenXR Loader：[`org.khronos.openxr:openxr_loader_for_android`](https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/) 1.1.36（自动通过 Gradle 拉取）
+- OpenXR Loader：[`org.khronos.openxr:openxr_loader_for_android`](https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/) 1.1.58（自动通过 Gradle 拉取）
 - 视频解码：AndroidX Media3 (ExoPlayer) 1.6.1
 
 ## 工程结构
@@ -26,22 +26,23 @@ vr-player/
         ├── AndroidManifest.xml            VR-only 包，OpenXR queries，2D + 沉浸式 Activity
         ├── res/...                        主题、SAF 网络配置、应用图标
         ├── java/space/vrplayer/
-        │   ├── VrPlayerApp.kt             Application：初始化 token + 启动本地代理
+        │   ├── VrPlayerApp.kt             Application：初始化 token
         │   ├── MainActivity.kt            2D 面板，Compose 导航
         │   ├── ui/                        HomeScreen / EmbyScreen / FileList115Screen / SettingsScreen
         │   ├── emby/                      EmbyApi / EmbyStore，服务器登录、媒体库与播放源
         │   ├── auth/AuthWebViewActivity.kt 内嵌 115 网页，JS + CookieManager 捕获网页会话
         │   ├── cloud115/                  TokenManager115 / DataManager115 + 数据模型
-        │   ├── proxy/LocalHttpProxy.kt    本地 HTTP 代理（Range / 8 MiB 钳制）
+        │   ├── player/RangeStream.kt      115 原画分段读取与预取
         │   ├── local/SafVideoPicker.kt    SAF 视频选择器
         │   ├── net/HttpClient.kt          全局 OkHttp
-        │   ├── player/PlayerSession.kt    ExoPlayer 封装
+        │   ├── player/PlayerSession.kt    ExoPlayer 封装与 VR 播放状态
         │   └── immersive/
         │       ├── NativeBridge.kt        JNI 接口
         │       └── ImmersiveActivity.kt   OpenXR 入口 Activity
         └── cpp/
             ├── CMakeLists.txt
             ├── openxr_app.{h,cpp}         OpenXR 会话 + 渲染线程
+            ├── frame_timing.{h,cpp}       刷新率选择、渲染帧率和 GPU 计时
             ├── multiview_pipeline.{h,cpp} GL_TEXTURE_2D_ARRAY 多视图 FBO
             ├── vr180_mesh.{h,cpp}         VR180 半球网格生成
             ├── video_texture.{h,cpp}      OES 纹理 + SurfaceTexture 桥
@@ -97,13 +98,7 @@ adb push your-vr180-sbs.mp4 /sdcard/Movies/
 
 - HLS 主播放列表中的清晰度会解析成实际分辨率，例如 `720P（1920×800）`，选择后播放对应的固定 HLS 变体。
 - **原画**只在 115 返回真实下载直链时显示。它不会把 HLS 播放地址冒充成原画。
-- 原画直链通过本地 HTTP 代理按 Range 分段边下边播，logcat 里应能看到：
-
-```
-LocalHttpProxy: forward client=GET range=bytes=0-8388607 url=https://...
-```
-
-ExoPlayer 会按 8 MiB 块持续向本地代理请求，代理转发到 115 上游，并携带网页登录会话所需的 Cookie / User-Agent。
+- 原画直链使用 Media3 自定义数据源。每次向上游请求最多 8 MiB，剩余 2 MiB 时预取下一段。根据 Content-Range 校验位置和文件大小，向播放器提供连续字节流。跳转或结束读取时取消当前请求和预取。服务端忽略 Range 返回 200 时按完整响应顺序读取。
 
 115 网页下载接口可能拒绝较大的文件并返回“文件大小超出限制，请使用 115 电脑端下载”。这种情况下不会显示“原画”下载项，只显示可用的 HLS 清晰度。
 
@@ -143,6 +138,23 @@ ExoPlayer 会按 8 MiB 块持续向本地代理请求，代理转发到 115 上�
 
 缓冲超过 0.5 秒时显示提示。视频时长未知或不支持定位时，跳转控件不可用。
 
+### 6. 播放性能设置
+
+主页打开「设置」，下次进入 VR 播放时生效。
+
+| 档位 | 每眼宽高倍率 | MSAA 目标 |
+|---|---:|---:|
+| 省电 | 1.0× | 关闭 |
+| 均衡（默认） | 1.1× | 2× |
+| 高清 | 1.25× | 4× |
+
+- 自动匹配刷新率默认开启。兼容的 OpenXR 运行时会优先请求视频帧率的整数倍，例如 24、30、60 fps 分别匹配 72、90、120 Hz。连续两个 2 秒窗口内渲染帧率低于所请求刷新率的 90% 时，尝试降低一档。没有匹配档位时由系统选择。
+- 快进快退默认允许在目标前后 1 秒内寻找关键帧。拖动进度条、跳到开头和结尾仍使用精确定位。
+- 性能面板默认关闭。打开后每秒更新视频格式、解码器、标称码率、缓冲时长、解码器丢帧与已渲染帧数、头显刷新率、XR 帧率和 GPU 绘制耗时。无法获取的数据以「—」显示。XR 帧率按 2 秒窗口计算，GPU 耗时为异步抽样，不含合成器耗时。调试时可运行 `adb logcat -s VideoMetrics vrplayer`。
+- 普通和 VR 播放共用缓冲配置。本地文件目标 5–10 秒，起播 0.3 秒、卡顿后恢复 0.5 秒。网络视频目标 15–30 秒，起播 1.5 秒、卡顿后恢复 3 秒。压缩数据的目标大小按应用堆预算的三分之一计算，最低 24 MiB，本地最高 96 MiB、网络最高 256 MiB。高码率视频可能先达到字节目标。
+
+运行 `./gradlew :app:testDebugUnitTest` 可验证分段读取、跳转和 VR 操作。真机检查时，使用同一段视频依次切换三个档位，记录首帧、播放中段丢帧和渲染耗时。测试原画时应覆盖跨越多个 8 MiB 分段的连续播放和随机拖动。
+
 ## 调试常见问题
 
 | 现象 | 排查 |
@@ -152,7 +164,7 @@ ExoPlayer 会按 8 MiB 块持续向本地代理请求，代理转发到 115 上�
 | 视频画面拉伸 / 上下颠倒 | 视频不是 SBS VR180。临时把 `NativeBridge.setStereoMode(StereoMode.Mono.raw)` 试一下 |
 | 115 登录后仍提示未登录 | 确认 WebView 已完成 115 登录；清除 115 登录后重新进入 WebView。检查 logcat 中 `AuthWebViewActivity` 和 `DataManager115`，不要打印或提交 Cookie 内容 |
 | 115 原画不可用 | 原画要求真实下载直链；如果接口返回文件过大或没有 `download_url`，只能选择 HLS 清晰度 |
-| 115 原画卡住 | logcat 看 `LocalHttpProxy` 是否有 `502 Bad Gateway`；下载直链签名失效就重新选择质量 |
+| 115 原画卡住 | 查看 `VideoMetrics` 和 `PlayerSession`，检查缓冲时长和 Range 响应。下载直链签名失效时重新选择质量 |
 | 控制面板射线偏 | 确认 Quest 手柄已连接并处于追踪状态；logcat 查看 `controller bindings suggested` 是否包含 Touch Plus 或 Oculus Touch profile |
 
 ## 后续工作（v0 暂未做）

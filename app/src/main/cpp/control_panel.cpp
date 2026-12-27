@@ -18,8 +18,16 @@ constexpr V kQuad[4] = {
 constexpr uint32_t kQuadIdx[6] = { 0, 1, 2, 0, 2, 3 };
 }  // namespace
 
-void ControlPanel::Create() {
+void ControlPanel::Create(GLuint program) {
     Destroy();
+    loc_ = {
+        glGetUniformLocation(program, "u_view"),
+        glGetUniformLocation(program, "u_proj"),
+        glGetUniformLocation(program, "u_texture"),
+        glGetUniformLocation(program, "u_model"),
+        glGetUniformLocation(program, "u_opacity"),
+        glGetUniformLocation(program, "u_pointer"),
+    };
     glGenVertexArrays(1, &vao_);
     glBindVertexArray(vao_);
 
@@ -40,7 +48,7 @@ void ControlPanel::Create() {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
-    glGenTextures(2, textures_);
+    glGenTextures(3, textures_);
     glActiveTexture(GL_TEXTURE0);
     for (GLuint texture : textures_) {
         glBindTexture(GL_TEXTURE_2D, texture);
@@ -54,8 +62,8 @@ void ControlPanel::Create() {
 }
 
 void ControlPanel::Destroy() {
-    glDeleteTextures(2, textures_);
-    textures_[0] = textures_[1] = 0;
+    glDeleteTextures(3, textures_);
+    textures_[0] = textures_[1] = textures_[2] = 0;
     if (ebo_) { glDeleteBuffers(1, &ebo_); ebo_ = 0; }
     if (vbo_) { glDeleteBuffers(1, &vbo_); vbo_ = 0; }
     if (vao_) { glDeleteVertexArrays(1, &vao_); vao_ = 0; }
@@ -90,25 +98,24 @@ ControlPanel::HitResult ControlPanel::HitTestRay(const float origin[3], const fl
 
 void ControlPanel::Draw(GLuint program, const gl::Mat4 views[2], const gl::Mat4 projections[2],
                         const gl::Mat4& head, const HitResult& hit, bool interactive,
-                        bool showPanel, bool showHud, float elapsed) {
+                        bool showPanel, bool showHud, bool showStats, float elapsed) {
     opacity_ = std::clamp(opacity_ + (showPanel ? elapsed : -elapsed) / .18f, 0.f, 1.f);
     hudOpacity_ = std::clamp(hudOpacity_ + (showHud ? elapsed : -elapsed) / .12f, 0.f, 1.f);
-    if (!program || !vao_ || (opacity_ == 0 && hudOpacity_ == 0)) return;
+    if (!program || !vao_ || (!showStats && opacity_ == 0 && hudOpacity_ == 0)) return;
 
     glUseProgram(program);
-    glUniformMatrix4fv(glGetUniformLocation(program, "u_view"), 2, GL_FALSE, views[0].m);
-    glUniformMatrix4fv(glGetUniformLocation(program, "u_proj"), 2, GL_FALSE, projections[0].m);
+    glUniformMatrix4fv(loc_.view, 2, GL_FALSE, views[0].m);
+    glUniformMatrix4fv(loc_.proj, 2, GL_FALSE, projections[0].m);
     glActiveTexture(GL_TEXTURE0);
-    glUniform1i(glGetUniformLocation(program, "u_texture"), 0);
+    glUniform1i(loc_.texture, 0);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); // Android bitmap pixels are premultiplied.
-    glDisable(GL_DEPTH_TEST);
     glBindVertexArray(vao_);
     auto draw = [&](GLuint tex, const gl::Mat4& model, float alpha, bool pointer) {
         glBindTexture(GL_TEXTURE_2D, tex);
-        glUniformMatrix4fv(glGetUniformLocation(program, "u_model"), 1, GL_FALSE, model.m);
-        glUniform1f(glGetUniformLocation(program, "u_opacity"), alpha * alpha * (3 - 2 * alpha));
-        glUniform3f(glGetUniformLocation(program, "u_pointer"),
+        glUniformMatrix4fv(loc_.model, 1, GL_FALSE, model.m);
+        glUniform1f(loc_.opacity, alpha * alpha * (3 - 2 * alpha));
+        glUniform3f(loc_.pointer,
                     pointer ? hit.u : -1, pointer ? hit.v : -1, interactive ? 14.f : 10.f);
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
     };
@@ -116,13 +123,16 @@ void ControlPanel::Draw(GLuint program, const gl::Mat4 views[2], const gl::Mat4 
         draw(textures_[0], gl::Multiply(pose_, gl::MakeScale(width_, height_, 1)), opacity_,
              showPanel && hit.Inside());
     }
+    if (showStats) {
+        const auto stats = gl::Multiply(head, gl::MakeTranslation(-.54f, .48f, -1.5f));
+        draw(textures_[2], gl::Multiply(stats, gl::MakeScale(.86f, .3225f, 1)), 1, false);
+    }
     if (hudOpacity_ > 0) {
         const auto hud = gl::Multiply(head, gl::MakeTranslation(0, 0, -1.5f));
         draw(textures_[1], gl::Multiply(hud, gl::MakeScale(.56f, .1225f, 1)), hudOpacity_, false);
     }
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
-    glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
 }
 

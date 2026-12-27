@@ -46,13 +46,6 @@ bool MultiviewFramebuffer::Create(int width, int height, int requestedSamples) {
         LOGW("multiview MSAA extension unavailable; falling back to single-sample rendering");
     }
 
-    glGenTextures(1, &depthTex_);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, depthTex_);
-    glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_DEPTH_COMPONENT24, width, height, 2);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-
     glGenFramebuffers(1, &fbo_);
     LOGI("MultiviewFramebuffer %dx%d samples=%d", width_, height_, samples_);
     return fbo_ != 0;
@@ -60,7 +53,6 @@ bool MultiviewFramebuffer::Create(int width, int height, int requestedSamples) {
 
 void MultiviewFramebuffer::Destroy() {
     if (fbo_)      { glDeleteFramebuffers(1, &fbo_); fbo_ = 0; }
-    if (depthTex_) { glDeleteTextures(1, &depthTex_); depthTex_ = 0; }
     width_ = height_ = 0;
     samples_ = 1;
 }
@@ -72,16 +64,17 @@ bool MultiviewFramebuffer::Bind(GLuint colorTextureArray) {
     if (samples_ > 1 && pglFramebufferTextureMultisampleMultiviewOVR) {
         pglFramebufferTextureMultisampleMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                                      colorTextureArray, 0, samples_, 0, 2);
-        pglFramebufferTextureMultisampleMultiviewOVR(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
-                                                     depthTex_, 0, samples_, 0, 2);
     } else {
         pglFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                           colorTextureArray, 0, 0, 2);
-        pglFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
-                                          depthTex_, 0, 0, 2);
     }
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
+        if (samples_ > 1) {
+            LOGW("multiview MSAA unsupported, retrying single sample");
+            samples_ = 1;
+            return Bind(colorTextureArray);
+        }
         LOGE("multiview FBO incomplete: 0x%x", status);
         return false;
     }

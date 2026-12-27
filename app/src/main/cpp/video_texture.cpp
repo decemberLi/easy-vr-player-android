@@ -53,6 +53,10 @@ void VideoTexture::SetSurfaceTexture(JNIEnv* env, jobject surfaceTexture) {
 }
 
 void VideoTexture::ClearSurfaceTexture(JNIEnv* env) {
+    if (matrix_) {
+        env->DeleteGlobalRef(matrix_);
+        matrix_ = nullptr;
+    }
     if (!surfaceTextureGlobal_) return;
     if (attached_ && midDetach_) {
         env->CallVoidMethod(surfaceTextureGlobal_, midDetach_);
@@ -90,26 +94,31 @@ bool VideoTexture::UpdateIfNeeded(JNIEnv* env) {
         return false;
     }
     if (midTransform_) {
-        jfloatArray matrix = env->NewFloatArray(16);
-        if (!matrix) {
+        if (!matrix_) {
+            jfloatArray local = env->NewFloatArray(16);
+            if (local) {
+                matrix_ = static_cast<jfloatArray>(env->NewGlobalRef(local));
+                env->DeleteLocalRef(local);
+            }
+        }
+        if (!matrix_) {
             if (env->ExceptionCheck()) {
                 env->ExceptionDescribe();
                 env->ExceptionClear();
             }
             return true;
         }
-        env->CallVoidMethod(surfaceTextureGlobal_, midTransform_, matrix);
+        env->CallVoidMethod(surfaceTextureGlobal_, midTransform_, matrix_);
         if (env->ExceptionCheck()) {
             env->ExceptionDescribe();
             env->ExceptionClear();
         } else {
-            env->GetFloatArrayRegion(matrix, 0, 16, transform_);
+            env->GetFloatArrayRegion(matrix_, 0, 16, transform_);
             if (env->ExceptionCheck()) {
                 env->ExceptionDescribe();
                 env->ExceptionClear();
             }
         }
-        env->DeleteLocalRef(matrix);
     }
     return true;
 }

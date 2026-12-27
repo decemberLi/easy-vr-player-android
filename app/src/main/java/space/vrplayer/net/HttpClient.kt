@@ -6,7 +6,7 @@ import space.vrplayer.BuildConfig
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** Shared OkHttp client used by 115 API, the local proxy, and any ad-hoc fetches. */
+/** Shared OkHttp client used by 115 API, video streams, and any ad-hoc fetches. */
 object HttpClient {
     fun allowsHttp(host: String?) = host == "127.0.0.1" || host == "localhost" ||
         host == "115.com" || host?.endsWith(".115.com") == true

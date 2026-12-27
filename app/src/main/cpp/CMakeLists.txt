@@ -11,6 +11,7 @@ find_package(OpenXR REQUIRED CONFIG)
 
 add_library(${CMAKE_PROJECT_NAME} SHARED
     openxr_app.cpp
+    frame_timing.cpp
     multiview_pipeline.cpp
     vr180_mesh.cpp
     video_texture.cpp
