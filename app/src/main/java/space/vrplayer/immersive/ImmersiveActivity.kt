@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import space.vrplayer.MainActivity
 import space.vrplayer.player.PlayerSession
+import space.vrplayer.player.createVideoPlayer
 
 /**
  * Immersive (OpenXR) host activity.
@@ -84,9 +85,10 @@ class ImmersiveActivity : ComponentActivity(), NativeBridge.Callback {
                 val surface = Surface(st)
                 videoSurface = surface
 
-                val player = PlayerSession(this@ImmersiveActivity).also { player = it }
+                val exoPlayer = createVideoPlayer(Uri.parse(uriString)) ?: return@withContext finish()
+                val player = PlayerSession(exoPlayer).also { player = it }
                 player.setSurface(surface)
-                player.load(Uri.parse(uriString))
+                player.prepare()
                 player.play()
 
                 // Bridge ExoPlayer state into the native panel.
@@ -122,16 +124,16 @@ class ImmersiveActivity : ComponentActivity(), NativeBridge.Callback {
         runCatching { videoSurface?.release() }
         videoSurface = null
         runCatching { surfaceTexture?.setOnFrameAvailableListener(null) }
-        runCatching { surfaceTexture?.release() }
-        surfaceTexture = null
         runCatching { listenerThread?.quitSafely() }
         listenerThread = null
         listenerHandler = null
         if (nativeReady) {
-            NativeBridge.setCallback(null)
+            // Destroy joins the render thread before dropping its JNI callbacks.
             NativeBridge.destroy()
             nativeReady = false
         }
+        runCatching { surfaceTexture?.release() }
+        surfaceTexture = null
         super.onDestroy()
     }
 

@@ -1,17 +1,10 @@
 package space.vrplayer.player
 
-import android.content.Context
-import android.net.Uri
 import android.util.Log
 import android.view.Surface
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,8 +15,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import space.vrplayer.cloud115.TokenManager115
-import space.vrplayer.net.HttpClient
 
 /**
  * ExoPlayer wrapper used by the immersive activity. Outputs into an OES-backed
@@ -32,25 +23,7 @@ import space.vrplayer.net.HttpClient
  * Mirrors iOS [VideoPlayer]: exposes play/pause/seek + currentTime/duration,
  * but without HLS multi-track UI surfacing for v0.
  */
-class PlayerSession(context: Context) {
-
-    private val appContext = context.applicationContext
-
-    private val mediaSourceFactory = DefaultMediaSourceFactory(
-        DefaultDataSource.Factory(
-            appContext,
-            OkHttpDataSource.Factory(HttpClient.client)
-                .setDefaultRequestProperties(buildRequestHeaders()),
-        )
-    )
-
-    private val player: ExoPlayer = ExoPlayer.Builder(appContext)
-        .setMediaSourceFactory(mediaSourceFactory)
-        .build()
-        .apply {
-            playWhenReady = false
-            addListener(InternalListener())
-        }
+class PlayerSession(private val player: ExoPlayer) {
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
 
@@ -70,6 +43,7 @@ class PlayerSession(context: Context) {
     val hasReachedEnd: StateFlow<Boolean> = _hasReachedEnd.asStateFlow()
 
     init {
+        player.addListener(InternalListener())
         scope.launch {
             while (isActive) {
                 delay(100)
@@ -82,21 +56,7 @@ class PlayerSession(context: Context) {
         }
     }
 
-    fun load(uri: Uri) {
-        Log.i(TAG, "load uri=$uri")
-        _hasReachedEnd.value = false
-        val urlString = uri.toString()
-        val mimeType = if (urlString.contains("m3u8", ignoreCase = true)) {
-            MimeTypes.APPLICATION_M3U8
-        } else {
-            null
-        }
-        val item = if (mimeType != null) {
-            MediaItem.Builder().setUri(uri).setMimeType(mimeType).build()
-        } else {
-            MediaItem.fromUri(uri)
-        }
-        player.setMediaItem(item)
+    fun prepare() {
         player.prepare()
     }
 
@@ -140,16 +100,6 @@ class PlayerSession(context: Context) {
         player.setVideoSurface(null)
         player.release()
         scope.cancel()
-    }
-
-    /**
-     * The 115 HLS/CDN URLs are session-protected. Keep the immersive player
-     * aligned with PlayerActivity, which already sends these headers.
-     */
-    private fun buildRequestHeaders(): Map<String, String> = buildMap {
-        TokenManager115.webCookieHeader?.let { put("Cookie", it) }
-        TokenManager115.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
-        put("Referer", "https://115.com/")
     }
 
     private inner class InternalListener : Player.Listener {

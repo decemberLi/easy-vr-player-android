@@ -10,10 +10,10 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import space.vrplayer.ui.EmbyScreen
 import space.vrplayer.ui.FileList115Screen
 import space.vrplayer.ui.HomeScreen
 import space.vrplayer.ui.SettingsScreen
@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
 private sealed interface Route {
     data object Home : Route
     data class FileList115(val cid: String?, val title: String) : Route
+    data object Emby : Route
     data object Settings : Route
 }
 
@@ -47,6 +48,7 @@ private fun AppRoot() {
     when (val current = stack.last()) {
         Route.Home -> HomeScreen(
             onOpen115 = { stack = stack + Route.FileList115(cid = null, title = "115") },
+            onOpenEmby = { stack = stack + Route.Emby },
             onOpenSettings = { stack = stack + Route.Settings },
         )
         is Route.FileList115 -> FileList115Screen(
@@ -57,6 +59,7 @@ private fun AppRoot() {
             },
             onBack = { stack = stack.dropLast(1).ifEmpty { listOf(Route.Home) } },
         )
+        Route.Emby -> EmbyScreen(onBack = { stack = stack.dropLast(1) })
         Route.Settings -> SettingsScreen(
             onBack = { stack = stack.dropLast(1).ifEmpty { listOf(Route.Home) } },
         )
@@ -69,6 +72,7 @@ private val RouteStackSaver = androidx.compose.runtime.saveable.listSaver<List<R
             when (r) {
                 Route.Home -> listOf("home")
                 is Route.FileList115 -> listOf("list", r.cid, r.title)
+                Route.Emby -> listOf("emby")
                 Route.Settings -> listOf("settings")
             }
         }
@@ -79,6 +83,7 @@ private val RouteStackSaver = androidx.compose.runtime.saveable.listSaver<List<R
             val list = entry as List<Any?>
             when (list[0] as String) {
                 "home" -> Route.Home
+                "emby" -> Route.Emby
                 "settings" -> Route.Settings
                 "list" -> Route.FileList115(cid = list[1] as String?, title = list[2] as String)
                 else -> Route.Home

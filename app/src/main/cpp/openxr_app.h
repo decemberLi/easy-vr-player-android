@@ -53,7 +53,8 @@ public:
 private:
     OpenXRApp() = default;
 
-    bool CreateXrInstance(JNIEnv* env, jobject activity);
+    bool EnsureLoaderInitialized(JNIEnv* env, jobject activity);
+    bool CreateXrInstance();
     void RenderThreadMain();
     bool InitEgl();
     void DestroyEgl();

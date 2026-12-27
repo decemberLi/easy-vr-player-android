@@ -34,7 +34,6 @@ namespace vrp {
 
 namespace {
 
-PFN_xrInitializeLoaderKHR pfnXrInitializeLoaderKHR = nullptr;
 constexpr auto kPanelAutoHideDelay = std::chrono::seconds(3);
 constexpr float kThumbstickPressThreshold = 0.65f;
 constexpr double kThumbstickSeekSpeedMsPerSecond = 20000.0;
@@ -54,8 +53,8 @@ int ChooseFramebufferSamples() {
     return std::min(kTargetMsaaSamples, int(maxSamples));
 }
 
-bool EnsureLoaderInitialized(JavaVM* jvm, jobject appContext) {
-    if (pfnXrInitializeLoaderKHR) return true;
+bool InitializeLoader(JavaVM* jvm, jobject appContext) {
+    PFN_xrInitializeLoaderKHR pfnXrInitializeLoaderKHR = nullptr;
     XrResult r = xrGetInstanceProcAddr(
         XR_NULL_HANDLE, "xrInitializeLoaderKHR",
         reinterpret_cast<PFN_xrVoidFunction*>(&pfnXrInitializeLoaderKHR));
@@ -135,6 +134,29 @@ OpenXRApp& OpenXRApp::Get() {
     return inst;
 }
 
+bool OpenXRApp::EnsureLoaderInitialized(JNIEnv* env, jobject activity) {
+    if (appContextGlobal_) return true;
+
+    // The Android loader reuses this exact JNI handle on subsequent extension
+    // queries. Keep the Application (never an Activity) for the process lifetime.
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID getContext = env->GetMethodID(cls, "getApplicationContext", "()Landroid/content/Context;");
+    env->DeleteLocalRef(cls);
+    if (!getContext) return false;
+    jobject context = env->CallObjectMethod(activity, getContext);
+    if (env->ExceptionCheck() || !context) return false;
+    jobject global = env->NewGlobalRef(context);
+    env->DeleteLocalRef(context);
+    if (!global) return false;
+
+    if (!InitializeLoader(jvm_, global)) {
+        env->DeleteGlobalRef(global);
+        return false;
+    }
+    appContextGlobal_ = global;
+    return true;
+}
+
 void OpenXRApp::Create(JNIEnv* env, JavaVM* jvm, jobject activity) {
     if (running_.load()) return;
     jvm_ = jvm;
@@ -142,47 +164,18 @@ void OpenXRApp::Create(JNIEnv* env, JavaVM* jvm, jobject activity) {
     textureReady_ = false;
     initFailed_ = false;
 
-    jclass activityCls = env->GetObjectClass(activity);
-    jmethodID getApplicationContext =
-        env->GetMethodID(activityCls, "getApplicationContext", "()Landroid/content/Context;");
-    jobject appContext = getApplicationContext ? env->CallObjectMethod(activity, getApplicationContext) : nullptr;
-    env->DeleteLocalRef(activityCls);
-    if (env->ExceptionCheck()) {
-        env->ExceptionDescribe();
-        env->ExceptionClear();
-        appContext = nullptr;
+    if (!EnsureLoaderInitialized(env, activity)) {
+        LOGE("Create: failed to initialize Android OpenXR loader");
+        initFailed_ = true;
+        return;
     }
-
-    jobject loaderContext = appContext ? appContext : activity;
-    appContextGlobal_ = env->NewGlobalRef(loaderContext);
     activityGlobal_ = env->NewGlobalRef(activity);
-    if (!appContextGlobal_ || !activityGlobal_) {
-        LOGE("Create: failed to create Android global refs");
-        if (appContextGlobal_) { env->DeleteGlobalRef(appContextGlobal_); appContextGlobal_ = nullptr; }
-        if (activityGlobal_) { env->DeleteGlobalRef(activityGlobal_); activityGlobal_ = nullptr; }
-        if (appContext) env->DeleteLocalRef(appContext);
-        initFailed_ = true;
-        return;
-    }
-    if (!EnsureLoaderInitialized(jvm_, loaderContext)) {
-        env->DeleteGlobalRef(appContextGlobal_);
-        env->DeleteGlobalRef(activityGlobal_);
-        appContextGlobal_ = nullptr;
+    if (!activityGlobal_ || !CreateXrInstance()) {
+        if (activityGlobal_) env->DeleteGlobalRef(activityGlobal_);
         activityGlobal_ = nullptr;
-        if (appContext) env->DeleteLocalRef(appContext);
         initFailed_ = true;
         return;
     }
-    if (!CreateXrInstance(env, activity)) {
-        env->DeleteGlobalRef(appContextGlobal_);
-        env->DeleteGlobalRef(activityGlobal_);
-        appContextGlobal_ = nullptr;
-        activityGlobal_ = nullptr;
-        if (appContext) env->DeleteLocalRef(appContext);
-        initFailed_ = true;
-        return;
-    }
-    if (appContext) env->DeleteLocalRef(appContext);
 
     running_ = true;
     renderThread_ = std::thread(&OpenXRApp::RenderThreadMain, this);
@@ -202,7 +195,6 @@ void OpenXRApp::Destroy() {
         needsAttach_ = false;
         if (callbackGlobal_) { env->DeleteGlobalRef(callbackGlobal_); callbackGlobal_ = nullptr; }
         if (activityGlobal_) { env->DeleteGlobalRef(activityGlobal_); activityGlobal_ = nullptr; }
-        if (appContextGlobal_) { env->DeleteGlobalRef(appContextGlobal_); appContextGlobal_ = nullptr; }
     }
     midPlayPause_ = midSeekRel_ = midSeekFrac_ = midExit_ = nullptr;
     textureReady_ = false;
@@ -317,9 +309,8 @@ void OpenXRApp::RenderThreadMain() {
     }
 
     DestroyGlResources();
-    if (session_ != XR_NULL_HANDLE) {
-        XR_TRY(xrEndSession(session_));
-    }
+    // HandleEvents ends the session on STOPPING. On forced teardown
+    // DestroyXr destroys the session directly, even if it never began.
     DestroyEgl();
     DestroyXr();
     if (jvm_) jvm_->DetachCurrentThread();
@@ -329,7 +320,7 @@ void OpenXRApp::RenderThreadMain() {
 // =============================================================================
 // XR
 
-bool OpenXRApp::CreateXrInstance(JNIEnv* env, jobject activity) {
+bool OpenXRApp::CreateXrInstance() {
     std::vector<const char*> extensions = {
         XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME,
         XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
@@ -341,7 +332,7 @@ bool OpenXRApp::CreateXrInstance(JNIEnv* env, jobject activity) {
 
     XrInstanceCreateInfoAndroidKHR androidInfo{ XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR };
     androidInfo.applicationVM = jvm_;
-    androidInfo.applicationActivity = activity;
+    androidInfo.applicationActivity = activityGlobal_;
 
     XrApplicationInfo appInfo{};
     std::strncpy(appInfo.applicationName, "vr-player", XR_MAX_APPLICATION_NAME_SIZE - 1);

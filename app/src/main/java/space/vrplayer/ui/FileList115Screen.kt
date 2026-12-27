@@ -152,7 +152,7 @@ fun FileList115Screen(
     val modeChoice = playbackModeChoice
     if (modeChoice != null) {
         PlaybackModeDialog(
-            file = modeChoice,
+            title = modeChoice.fn.orEmpty(),
             onCancel = { playbackModeChoice = null },
             onSelect = { mode ->
                 playbackModeChoice = null
@@ -227,52 +227,6 @@ private data class QualitySelection(
     val options: List<VideoUrl115>,
     val mode: PlayerLauncher.PlaybackMode,
 )
-
-@Composable
-private fun PlaybackModeDialog(
-    file: FileItem115,
-    onCancel: () -> Unit,
-    onSelect: (PlayerLauncher.PlaybackMode) -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text("选择播放方式") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(file.fn ?: "", style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(8.dp))
-                PlaybackModeOption(
-                    title = "普通播放",
-                    description = "在手机屏幕上播放，适合当前流程测试",
-                    onClick = { onSelect(PlayerLauncher.PlaybackMode.Normal) },
-                )
-                PlaybackModeOption(
-                    title = "VR 播放",
-                    description = "进入沉浸式 VR 播放器",
-                    onClick = { onSelect(PlayerLauncher.PlaybackMode.Vr) },
-                )
-            }
-        },
-        confirmButton = { TextButton(onClick = onCancel) { Text("取消") } },
-    )
-}
-
-@Composable
-private fun PlaybackModeOption(
-    title: String,
-    description: String,
-    onClick: () -> Unit,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        Text(description, style = MaterialTheme.typography.bodySmall)
-    }
-}
 
 @Composable
 private fun QualityChooserDialog(

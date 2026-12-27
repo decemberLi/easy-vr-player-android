@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "space.vrplayer"
-    compileSdk = 34
+    compileSdk = 35
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
@@ -78,6 +78,9 @@ android {
 }
 
 dependencies {
+    testImplementation(libs.junit)
+    testImplementation(libs.okhttp.mockwebserver)
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.activity.compose)

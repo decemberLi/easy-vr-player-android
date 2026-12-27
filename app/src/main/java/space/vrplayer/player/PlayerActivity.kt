@@ -4,15 +4,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
-import space.vrplayer.cloud115.TokenManager115
-import space.vrplayer.net.HttpClient
 
 /** Standard Android video playback surface for non-VR testing and playback. */
 class PlayerActivity : ComponentActivity() {
@@ -40,32 +33,10 @@ class PlayerActivity : ComponentActivity() {
         }
         setContentView(playerView)
 
-        val requestHeaders = buildMap {
-            TokenManager115.webCookieHeader?.let { put("Cookie", it) }
-            TokenManager115.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
-            put("Referer", "https://115.com/")
-        }
-        val dataSourceFactory = DefaultDataSource.Factory(
-            this,
-            OkHttpDataSource.Factory(HttpClient.client)
-                .setDefaultRequestProperties(requestHeaders),
-        )
-        val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .build()
+        val exoPlayer = createVideoPlayer(Uri.parse(uriString)) ?: return finish()
         player = exoPlayer
         playerView.player = exoPlayer
 
-        val uri = Uri.parse(uriString)
-        val mediaItem = MediaItem.Builder()
-            .setUri(uri)
-            .apply {
-                if (uriString.contains(".m3u8", ignoreCase = true)) {
-                    setMimeType(MimeTypes.APPLICATION_M3U8)
-                }
-            }
-            .build()
-        exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }

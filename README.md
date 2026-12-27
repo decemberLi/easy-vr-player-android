@@ -1,16 +1,16 @@
 # VR Player（Quest 3）
 
-Meta Quest 3 原生 VR 播放器。支持本地视频（SAF 选择器）、115 网盘（App 内 WebView 登录 + 网页会话凭据 + HLS 多清晰度 + 可用时原画下载直链边下边播）、普通手机播放、VR180 半球 SBS 立体投影，沉浸空间内含播放/暂停 / ±15s / 进度条控制面板。
+Meta Quest 3 原生 VR 播放器。支持本地视频（SAF 选择器）、Emby 媒体库（原画直放、进度同步与断点续播）、Drivemby 网盘文件浏览、115 网盘（App 内 WebView 登录 + 网页会话凭据 + HLS 多清晰度 + 可用时原画下载直链边下边播）、普通手机播放、VR180 半球 SBS 立体投影，沉浸空间内含播放/暂停 / ±15s / 进度条控制面板。
 
 > 本项目的 iOS / visionOS 版本见：[decemberLi/pan_player](https://github.com/decemberLi/pan_player)（SwiftUI + RealityKit + KSPlayer）。两个仓库共用本地代理语义和 VR180 网格算法，可互为参考实现。
 
 ## 平台与依赖
 
 - 设备：Meta Quest 3 / Quest 3S / Quest Pro（Horizon OS）
-- Android `minSdk = 29`，`targetSdk = 34`，仅 `arm64-v8a`
-- Android Studio Hedgehog (2024.2) 或更新；NDK r26.3+，CMake 3.22+
+- Android `compileSdk = 35`，`minSdk = 29`，`targetSdk = 34`，仅 `arm64-v8a`
+- Android Studio Ladybug (2024.2.1) 或更新；NDK r26.3+，CMake 3.22+
 - OpenXR Loader：[`org.khronos.openxr:openxr_loader_for_android`](https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/) 1.1.36（自动通过 Gradle 拉取）
-- 视频解码：AndroidX Media3 (ExoPlayer) 1.4
+- 视频解码：AndroidX Media3 (ExoPlayer) 1.6.1
 
 ## 工程结构
 
@@ -27,8 +27,9 @@ vr-player/
         ├── res/...                        主题、SAF 网络配置、应用图标
         ├── java/space/vrplayer/
         │   ├── VrPlayerApp.kt             Application：初始化 token + 启动本地代理
-        │   ├── MainActivity.kt            2D 面板，Compose 三屏导航
-        │   ├── ui/                        HomeScreen / FileList115Screen / SettingsScreen
+        │   ├── MainActivity.kt            2D 面板，Compose 导航
+        │   ├── ui/                        HomeScreen / EmbyScreen / FileList115Screen / SettingsScreen
+        │   ├── emby/                      EmbyApi / EmbyStore，服务器登录、媒体库与播放源
         │   ├── auth/AuthWebViewActivity.kt 内嵌 115 网页，JS + CookieManager 捕获网页会话
         │   ├── cloud115/                  TokenManager115 / DataManager115 + 数据模型
         │   ├── proxy/LocalHttpProxy.kt    本地 HTTP 代理（Range / 8 MiB 钳制）
@@ -64,6 +65,10 @@ vr-player/
     ```bash
     adb install -r app/build/outputs/apk/debug/app-debug.apk
     ```
+
+### Quest 真机回归测试
+
+安装调试包并在头显内完成安全边界确认后，执行 `./scripts/test-vr-reentry.sh`。脚本会重启 VR Player，在同一进程内连续三次进入并退出沉浸模式，检查 OpenXR 实例、会话和视频纹理能否重新创建。测试使用无效的播放标识触发自动退出，不访问网盘，也不验证视频解码。退出码 1 表示发生崩溃或会话错误，2 表示未完成测试。
 
 ## 运行
 
@@ -102,7 +107,26 @@ ExoPlayer 会按 8 MiB 块持续向本地代理请求，代理转发到 115 上�
 
 115 网页下载接口可能拒绝较大的文件并返回“文件大小超出限制，请使用 115 电脑端下载”。这种情况下不会显示“原画”下载项，只显示可用的 HLS 清晰度。
 
-### 4. 沉浸空间内的控制面板
+### 4. Emby
+
+1. 在主页打开「Emby」，输入服务器地址、服务器用户名和密码。远程连接请用 HTTPS，例如 `https://media.example.com`。局域网可填 `http://192.168.1.10:8096`，HTTP 会明文传输密码和令牌，仅在可信网络使用。地址支持反向代理子路径和末尾的 `/emby`，请勿填写 Web 登录页面地址。
+2. 登录后选择媒体库，逐层进入文件夹、剧集或季。列表每页最多 100 项，点击「加载更多」继续浏览。
+3. 点击视频，选择「普通播放」或「VR 播放」。如果同一视频有多个版本，再选择要播放的版本。VR 模式适合 VR180 左右分屏视频。
+4. 有断点的视频会显示「已播至」。播放前会重新读取该账号在 Emby 上的进度，可选「继续播放」或「从头播放」。如果断点已超出所选版本时长，将从头开始。
+
+普通和 VR 播放都会在开始、暂停、恢复、拖动、退出和播完时向 Emby 上报进度，播放期间每 10 秒更新一次。返回列表时会刷新刚播放的视频。断点是否保留、何时标记为已看由 Emby 服务器决定。网络中断时不会阻塞播放，未送达的进度不会离线补传。
+
+应用一次保存一个 Emby 账号，使用加密存储保留会话，默认不在磁盘保存密码。要切换服务器或账号，在 Emby 页面右上角选择「退出登录」。当前使用原画直放，设备需支持源文件的容器和编码，暂不请求服务器转码。
+
+#### 通过 Drivemby 浏览 115 网盘
+
+1. 使用 [Drivemby 控制台](https://drivemby.com/console/) 提供的 HTTPS 服务器地址、登录邮箱和连接密码登录 Emby。支持 `drivemby.com` 及其子域名和 `drivemby.inch.red`。
+2. 点击 Emby 页面右上角的文件夹图标，选择已绑定的 115 网盘。通过只读 WebDAV 浏览当前连接有权访问的目录，可在当前文件夹内搜索并以普通或 VR 模式播放未入库视频。无需另行登录 115。
+3. 旧版保留的 Emby 会话只有令牌，首次打开文件浏览时需补填 Drivemby 连接密码。默认仅在本次应用进程中复用密码，勾选「在本机加密保存连接密码」后可跨重启使用。退出 Emby 登录会清除保存的连接密码。
+
+直接打开的网盘文件没有关联 Emby 条目，无法向 Emby 同步进度或读取断点。如需跨设备续播，请从 Emby 媒体库打开对应视频。
+
+### 5. 沉浸空间内的控制面板
 
 - 面板浮在头部前下方 1.5 m。
 - 控制面板 3 秒无手柄输入后自动隐藏；隐藏后按任意 trigger / A / B / 摇杆即可重新显示。

@@ -68,16 +68,7 @@ bool VideoTexture::AttachToGl(JNIEnv* env) {
     if (attached_) return true;
     if (!surfaceTextureGlobal_ || !midAttach_ || !texId_) return false;
 
-    // The Java-side SurfaceTexture was created with an auto-generated texture.
-    // Detach it first so we can re-attach to the texture native created.
-    if (midDetach_) {
-        env->CallVoidMethod(surfaceTextureGlobal_, midDetach_);
-        if (env->ExceptionCheck()) {
-            env->ExceptionDescribe();
-            env->ExceptionClear();
-        }
-    }
-
+    // SurfaceTexture(false) starts detached. Only detach after a successful attach.
     env->CallVoidMethod(surfaceTextureGlobal_, midAttach_, jint(texId_));
     if (env->ExceptionCheck()) {
         env->ExceptionDescribe();

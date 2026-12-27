@@ -5,17 +5,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,9 +43,11 @@ import space.vrplayer.cloud115.TokenManager115
 import space.vrplayer.local.SafVideoPicker
 import space.vrplayer.auth.AuthWebViewActivity
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     onOpen115: () -> Unit,
+    onOpenEmby: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -64,14 +70,19 @@ fun HomeScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .padding(48.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("VR Player", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(48.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             HomeTile(label = "选择视频文件", icon = Icons.Filled.FolderOpen) { pickLocal() }
             HomeTile(
                 label = "115 网盘",
@@ -85,6 +96,7 @@ fun HomeScreen(
                     loginDialogVisible = true
                 }
             }
+            HomeTile(label = "Emby", icon = Icons.Filled.VideoLibrary, onClick = onOpenEmby)
             HomeTile(label = "设置", icon = Icons.Filled.Settings) { onOpenSettings() }
         }
     }
@@ -122,7 +134,7 @@ private fun HomeTile(
 ) {
     Card(
         modifier = Modifier
-            .size(180.dp)
+            .size(156.dp)
             .clickable(enabled = !loading, onClick = onClick),
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
     ) {

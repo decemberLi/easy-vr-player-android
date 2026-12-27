@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -25,6 +26,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import space.vrplayer.cloud115.DataManager115
 import space.vrplayer.cloud115.TokenManager115
+import space.vrplayer.net.HttpClient
 import java.security.MessageDigest
 
 /**
@@ -152,11 +154,13 @@ class AuthWebViewActivity : ComponentActivity() {
     private class AuthClient(
         private val onPageFinished: (WebView) -> Unit,
     ) : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            // Keep all 115 redirects inside the same WebView.  Returning false
-            // is important for the QR/SMS/login flows which cross 115 hosts.
-            return false
-        }
+        private fun blocked(request: WebResourceRequest) =
+            request.url.scheme == "http" && !HttpClient.allowsHttp(request.url.host)
+
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = blocked(request)
+
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+            if (blocked(request)) WebResourceResponse("text/plain", "UTF-8", null) else null
 
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             super.onPageStarted(view, url, favicon)
